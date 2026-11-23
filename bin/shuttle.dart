@@ -1,7 +1,7 @@
 // shuttle, a test runner for Flutter.
 //
-// Replaces `flutter test` for robot tests:
-// - Compiles one entrypoint holding every robot test, and only when a source
+// Replaces `flutter test`:
+// - Compiles one entrypoint holding every test file, and only when a source
 //   changed. Recompiles are incremental, initialized from the previous dill.
 // - Starts N warm flutter_tester workers and hands out single tests,
 //   failed last time first, then longest first (from the previous run's
@@ -25,7 +25,7 @@
 // Run from the root of the Flutter project:
 //   dart path/to/shuttle/bin/shuttle.dart [--workers=N] [--no-asserts]
 //          [--dart-flags=...] [--name=substring] [--force-compile] [--watch]
-//          [--all] [--exclude=test/a_test.dart,test/b_test.dart]
+//          [--exclude=test/a_test.dart,test/b_test.dart] [test/paths...]
 //          [--fresh-worker-per-test] [--check-static-state] [--verbose]
 //          [--total-shards=N --shard-index=I] [--test-randomize-ordering-seed=random|N]
 //          [--file-reporter=json:path] [--file-reporter=junit:path]
@@ -548,8 +548,8 @@ class _Options {
     required this.name,
     required this.forceCompile,
     required this.watch,
-    required this.allTests,
     required this.excludes,
+    required this.paths,
     required this.freshWorkerPerTest,
     required this.checkStaticState,
     required this.verbose,
@@ -601,7 +601,6 @@ class _Options {
       name: value('name'),
       forceCompile: args.contains('--force-compile'),
       watch: watch,
-      allTests: args.contains('--all'),
       freshWorkerPerTest: args.contains('--fresh-worker-per-test'),
       checkStaticState: args.contains('--check-static-state'),
       verbose: args.contains('--verbose'),
@@ -610,9 +609,11 @@ class _Options {
       seed: seed,
       fileReporters: fileReporters,
       coveragePath: value('coverage-path') ?? (args.contains('--coverage') ? 'coverage/lcov.info' : null),
-      // robot_kit_test.dart mixes robotTest with testWidgets, which needs a
-      // different binding than the one robotTest installs in the worker.
-      excludes: {'test/robot/robot_kit_test.dart', ...?value('exclude')?.split(',')},
+      excludes: {...?value('exclude')?.split(',')},
+      paths: () {
+        final paths = args.where((it) => !it.startsWith('--')).toList();
+        return paths.isEmpty ? const ['test'] : paths;
+      }(),
     );
   }
 
@@ -623,9 +624,12 @@ class _Options {
   final bool forceCompile;
   final bool watch;
 
-  /// All test files instead of only files with robot tests.
-  final bool allTests;
+  /// Test files that can't share a worker with the others, like a file that
+  /// installs a different test binding.
   final Set<String> excludes;
+
+  /// Test files and directories to run, `test` without any.
+  final List<String> paths;
 
   /// Experiment: a new flutter_tester per test, isolated like a fresh
   /// isolate per test would be.
@@ -695,15 +699,23 @@ class _FlutterSdk {
 
 /// The test files to run, relative to the project.
 List<String> _testFiles(_Options options) {
-  return Directory('test')
-      .listSync(recursive: true)
-      .whereType<File>()
-      .map((f) => f.path)
-      .where((p) => p.endsWith('_test.dart'))
-      .where((p) => !options.excludes.contains(p))
-      .where((p) => options.allTests || File(p).readAsStringSync().contains('robotTest('))
-      .toList()
-    ..sort();
+  final files = <String>{};
+  for (final path in options.paths) {
+    final normalized = path.endsWith('/') ? path.substring(0, path.length - 1) : path;
+    if (!normalized.startsWith('test/') && normalized != 'test') {
+      throw ArgumentError('$path is not in test/');
+    }
+    if (File(normalized).existsSync()) {
+      files.add(normalized);
+      continue;
+    }
+    files.addAll(
+      Directory(
+        normalized,
+      ).listSync(recursive: true).whereType<File>().map((f) => f.path).where((p) => p.endsWith('_test.dart')),
+    );
+  }
+  return files.difference(options.excludes).toList()..sort();
 }
 
 /// Writes the entrypoint that imports [testFiles], next to the worker.
@@ -1236,7 +1248,11 @@ class _Worker {
     _process.exitCode.then((code) {
       _exited = true;
       if (!_ready.isCompleted) {
-        _ready.completeError(StateError('worker $id exited with $code before ready:\n$_log'));
+        final hint = _log.toString().contains('Binding is already initialized')
+            ? '\nAll test files share one worker and need the same test binding. '
+                  'Pass the test files to run, or --exclude the file in the stack trace.'
+            : '';
+        _ready.completeError(StateError('worker $id exited with $code before ready:\n$_log$hint'));
       }
       _current?.complete(_Result(0, ['worker $id exited with $code'], _log.toString()));
       _current = null;

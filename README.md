@@ -1,8 +1,8 @@
 # shuttle
 
-Runs the robot tests of a Flutter project in warm `flutter_tester` workers instead of one process per file.
+Runs the tests of a Flutter project in warm `flutter_tester` workers instead of one process per file.
 
-- Compiles one entrypoint with all robot tests, only when a source changed, and incrementally.
+- Compiles one entrypoint with all test files, only when a source changed, and incrementally.
 - Hands out single tests to warm workers, longest first, so one long file no longer sets the wall time.
 - Runs the tests that failed last time first, so a red result shows up within seconds.
   `--test-randomize-ordering-seed` turns both orders off.
@@ -24,10 +24,12 @@ The project needs no dependency on this package: the worker is copied next to th
 
 ```bash
 dart pub get --directory=path/to/shuttle
-dart path/to/shuttle/bin/shuttle.dart                                  # all robot tests
+dart path/to/shuttle/bin/shuttle.dart                                  # all tests in test/
 dart path/to/shuttle/bin/shuttle.dart --name="navigates"               # tests whose name contains it
 dart path/to/shuttle/bin/shuttle.dart --watch --name="navigates"
 dart path/to/shuttle/bin/shuttle.dart --check-static-state             # audit shared state
+dart path/to/shuttle/bin/shuttle.dart --exclude=test/a_test.dart       # leave out files
+dart path/to/shuttle/bin/shuttle.dart test/widgets test/a_test.dart     # only these files and directories
 ```
 
 The runner bundles the assets into `build/unit_test_assets` with a trivial `flutter test` run, only when `pubspec.yaml`, the lockfile or an asset changed.
@@ -56,6 +58,9 @@ dart path/to/shuttle/bin/shuttle.dart \
   Both list a failure with its output.
 - `--coverage` writes the line coverage of the project's `lib/` to `coverage/lcov.info`, `--coverage-path` elsewhere.
   It is collected from every worker before it exits.
+
+All test files share one isolate per worker, so they need the same test binding.
+Pass the files that share a binding, or exclude a file whose tests install a different one, and run the others with `flutter test`.
 
 ## Tests that depend on other tests
 
