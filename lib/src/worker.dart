@@ -17,6 +17,10 @@ import 'package:test_api/src/backend/suite.dart';
 import 'package:test_api/src/backend/suite_platform.dart';
 import 'package:test_api/src/backend/test.dart';
 
+// Copied next to this file into the project, which has no shuttle package.
+// ignore: always_use_package_imports
+import 'hybrid.dart';
+
 /// Prefix of every protocol line on stdout, so engine and app output can't
 /// be confused with it.
 const String protocolPrefix = '\u0001SHUTTLE ';
@@ -261,8 +265,7 @@ Future<void> _runWorker(
     return errors.isEmpty ? ['failed without error (${liveTest.state.result})'] : errors;
   }
 
-  Future<List<String>> runLive(Test test, List<Group> groups, StringBuffer output) async {
-    final file = _fileOf(groups);
+  Future<List<String>> runLiveIn(String? file, Test test, List<Group> groups, StringBuffer output) async {
     // The binding mocks HTTP for every file once it is installed.
     final isMocked = HttpOverrides.current != null;
     if (isMocked && file != null) {
@@ -271,6 +274,15 @@ Future<void> _runWorker(
       }
     }
     return runLiveTest(test, groups, output);
+  }
+
+  Future<List<String>> runLive(Test test, List<Group> groups, StringBuffer output) async {
+    final file = _fileOf(groups);
+    hybridTestFile = file;
+    return runZoned(
+      () => runLiveIn(file, test, groups, output),
+      zoneValues: {#test.runner.test_channel: hybridChannel},
+    );
   }
 
   void send(String type, Object payload) {

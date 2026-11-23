@@ -297,7 +297,7 @@ Future<int> _runOnce(_Options options) async {
 
   _report(names, results);
   _reportBroken(broken);
-  _writeFileReports(options, pool.declarations, results, broken);
+  _writeFileReports(options, await pool.locatedDeclarations, results, broken);
   final failed = results.values.where((r) => r.outcome == TestOutcome.failed).length + broken.length;
   final flaky = results.values.where((r) => r.outcome == TestOutcome.flaky).length;
   final skipped = results.values.where((r) => r.skipped).length;
@@ -1095,6 +1095,8 @@ Future<File> _writeEntry(List<String> testFiles, {required _Sdk sdk}) async {
   // dependency on this package.
   final worker = await Isolate.resolvePackageUri(Uri.parse('package:shuttle/src/worker.dart'));
   _writeIfChanged(File('$_outDir/worker.dart'), '$languageVersion\n${File.fromUri(worker!).readAsStringSync()}');
+  final hybrid = worker.resolve('hybrid.dart');
+  _writeIfChanged(File('$_outDir/hybrid.dart'), '$languageVersion\n${File.fromUri(hybrid).readAsStringSync()}');
 
   // Like flutter test, each file gets the closest flutter_test_config.dart
   // in its directory or above, up to the project.
@@ -1609,6 +1611,10 @@ class _Pools {
   /// The tests of all pools, in declaration order per pool.
   List<_Declaration> get declarations => [for (final pool in _pools) ...pool.declarations];
 
+  Future<List<_Declaration>> get locatedDeclarations async => [
+    for (final pool in _pools) ...await pool.locatedDeclarations,
+  ];
+
   List<String> get _names => [for (final it in declarations) it.name];
 
   /// The workers that ran tests, fewer than --workers when the ramp up was
@@ -1737,13 +1743,58 @@ class _WorkerPool {
   /// The tests of the program, in declaration order.
   List<_Declaration> declarations = const [];
 
+  Future<List<_Declaration>>? _located;
+
+  /// [declarations] with where each test is declared, when a file report
+  /// asked for it.
+  Future<List<_Declaration>> get locatedDeclarations async {
+    final located = await _located?.catchError((Object _) => declarations);
+    return located ?? declarations;
+  }
+
   /// Starts one worker and returns the files it left out for their binding.
   Future<List<String>> start() async {
-    final worker = await _spawn(locate: true);
+    final worker = await _spawn();
     _workers.add(worker);
     final declared = await worker.ready;
     declarations = declared.tests;
+    if (_options.fileReporters.isNotEmpty) {
+      _located = _locate();
+    }
     return declared.otherBinding;
+  }
+
+  /// Only file reports list where tests are. That takes a stack trace per
+  /// test, slow for thousands, so workers of their own find out, split by
+  /// file, while the tests run.
+  Future<List<_Declaration>> _locate() async {
+    final testsPerFile = <String, int>{};
+    for (final declaration in declarations) {
+      testsPerFile.update(_split(declaration.name).$1, (count) => count + 1, ifAbsent: () => 1);
+    }
+    final chunks = List.generate(min(testsPerFile.length, max(1, Platform.numberOfProcessors ~/ 2)), (_) => <String>{});
+    final sizes = List.filled(chunks.length, 0);
+    for (final MapEntry(key: file, value: count)
+        in testsPerFile.entries.toList()..sort((a, b) => b.value.compareTo(a.value))) {
+      final smallest = sizes.indexOf(sizes.reduce(min));
+      chunks[smallest].add(file);
+      sizes[smallest] += count;
+    }
+    final located = await Future.wait([
+      for (final chunk in chunks)
+        _Worker.start(_nextId++, _sdk, _dill, _options, chunk, locate: true).then((locating) async {
+          try {
+            return (await locating.ready).tests;
+          } finally {
+            await locating.exit();
+          }
+        }),
+    ]);
+    final byName = {
+      for (final tests in located)
+        for (final test in tests) test.name: test,
+    };
+    return [for (final declaration in declarations) byName[declaration.name] ?? declaration];
   }
 
   /// How many tests or files run at the same time.
@@ -1792,7 +1843,12 @@ class _WorkerPool {
     for (final index in [...queue]..sort()) {
       (byFile[_split(names[index]).$1] ??= []).add(index);
     }
-    int? expectedMs(int index) => _history.timings[names[index]];
+    // A test costs about a millisecond more than it runs, sending it to a
+    // worker and its result back.
+    int? expectedMs(int index) => switch (_history.timings[names[index]]) {
+      final ms? => ms + 1,
+      null => null,
+    };
     final files = byFile.keys.toList();
     if (seed != null) {
       final random = Random(seed);
@@ -1868,6 +1924,7 @@ class _WorkerPool {
         }
         final (file, name) = _split(names[index]);
         progress.started(worker.id, file, name);
+        final roundTrip = Stopwatch()..start();
         final result = await worker
             .run(index)
             .timeout(
@@ -1875,7 +1932,8 @@ class _WorkerPool {
               onTimeout: () => _Result(_hardTimeout.inMilliseconds, ['hard timeout after $_hardTimeout'], worker.log),
             );
         results[index] = result;
-        scheduler.finished(index, ms: result.ms);
+        // The round trip, as thousands of tiny tests take mostly that.
+        scheduler.finished(index, ms: roundTrip.elapsedMilliseconds);
         progress.finished(
           worker.id,
           file,
