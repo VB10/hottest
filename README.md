@@ -9,6 +9,9 @@ Runs the robot tests of a Flutter project in warm `flutter_tester` workers inste
 - Replays a failed test in a fresh worker, after the earlier tests of its file.
   When it passes there, it depends on state an earlier test left behind, and the runner lists the candidates.
 - `--watch` hot reloads saved files into the warm workers and reruns the selected tests.
+  It watches every package the tests compile from: this project, path dependencies, the pub cache and the Flutter SDK.
+  A changed `pubspec.lock` or package config restarts compiler and workers.
+- The compile cache covers the same files, as the compiler lists every source it reads.
 
 ## Usage
 

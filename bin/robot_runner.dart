@@ -62,10 +62,12 @@ Future<int> _runOnce(_Options options) async {
   final entry = await _writeEntry(testFiles);
   final dill = File('$_outDir/entry${options.dillSuffix}.dill');
   final fingerprintFile = File('${dill.path}.fingerprint');
-  final fingerprint = _fingerprint();
+  final sourcesFile = File('${dill.path}.sources');
+  final fingerprint = _fingerprint(sourcesFile);
   final upToDate =
       !options.forceCompile &&
       dill.existsSync() &&
+      fingerprint != null &&
       fingerprintFile.existsSync() &&
       fingerprintFile.readAsStringSync() == fingerprint;
   phases['scan'] = phase.elapsedMilliseconds;
@@ -75,7 +77,8 @@ Future<int> _runOnce(_Options options) async {
     final compiler = await _FrontendServer.start(sdk, dill, options);
     await compiler.compile(entry);
     await compiler.quit();
-    fingerprintFile.writeAsStringSync(fingerprint);
+    sourcesFile.writeAsStringSync(compiler.sourcePaths.join('\n'));
+    fingerprintFile.writeAsStringSync(_fingerprint(sourcesFile)!);
   }
   phases[upToDate ? 'compile (cached)' : 'compile'] = phase.elapsedMilliseconds;
 
@@ -110,8 +113,30 @@ Future<int> _runOnce(_Options options) async {
 }
 
 /// Keeps compiler and workers alive and hot reloads source changes.
+///
+/// Watches every package the tests compile from: this project, path
+/// dependencies, the pub cache and the Flutter SDK. A changed lockfile or
+/// package config restarts compiler and workers.
 Future<void> _watch(_Options options) async {
+  final input = stdin.transform(utf8.decoder).transform(const LineSplitter()).asBroadcastStream();
+  var filter = options.name;
+  while (true) {
+    final session = await _watchSession(options, input, filter);
+    filter = session.filter;
+    if (!session.restart) {
+      exit(0);
+    }
+    stdout.writeln('Dependencies changed, restarting.');
+  }
+}
+
+Future<({String? filter, bool restart})> _watchSession(
+  _Options options,
+  Stream<String> input,
+  String? initialFilter,
+) async {
   final sdk = _FlutterSdk.locate();
+  final packages = _PackageConfig.load();
   final entry = await _writeEntry(_testFiles(options));
   final dill = File('$_outDir/watch.dill');
 
@@ -125,7 +150,7 @@ Future<void> _watch(_Options options) async {
   var names = await pool.start();
   stdout.writeln('${options.workers} workers ready in ${phase.elapsedMilliseconds}ms');
 
-  var filter = options.name;
+  var filter = initialFilter;
   Future<void> runSelected() async {
     final stopwatch = Stopwatch()..start();
     final results = await pool.runAll(names, filter);
@@ -137,7 +162,6 @@ Future<void> _watch(_Options options) async {
   }
 
   await runSelected();
-  stdout.writeln('Watching lib/ and test/. Enter reruns, typing text sets the name filter, q quits.');
 
   var busy = Future<void>.value();
   void serialize(Future<void> Function() action) {
@@ -146,13 +170,24 @@ Future<void> _watch(_Options options) async {
     });
   }
 
+  final done = Completer<bool>();
+  final subscriptions = <StreamSubscription<Object?>>[];
+  final watchedRoots = <String>{};
   final changed = <Uri>{};
   Timer? debounce;
+  // Assigned below, after onChange, which it registers.
+  late final void Function() watchNewRoots;
+
   void onChange(FileSystemEvent event) {
     if (!event.path.endsWith('.dart')) {
       return;
     }
-    changed.add(_importUri(event.path));
+    // Only files the tests compile from matter, a new file is in an import.
+    final uri = packages.importUri(event.path);
+    if (!compiler.sources.contains(uri) && !compiler.sources.contains(File(event.path).absolute.uri)) {
+      return;
+    }
+    changed.add(uri);
     debounce?.cancel();
     debounce = Timer(const Duration(milliseconds: 50), () {
       final files = changed.toList();
@@ -173,6 +208,7 @@ Future<void> _watch(_Options options) async {
         }
         compiler.accept();
         names = await pool.redeclare();
+        watchNewRoots();
         stdout.writeln(
           '${files.map((f) => f.pathSegments.last).join(', ')}: '
           'compiled in ${compileMs}ms, reloaded in ${stopwatch.elapsedMilliseconds - compileMs}ms',
@@ -182,35 +218,112 @@ Future<void> _watch(_Options options) async {
     });
   }
 
-  for (final dir in ['lib', 'test']) {
-    Directory(dir).watch(recursive: true).listen(onChange);
+  // Package roots of all compiled sources, and the test directory, which
+  // holds test files that are not part of a package.
+  watchNewRoots = () {
+    final roots = {'${Directory.current.path}/test', ...compiler.sourcePaths.map(packages.rootOf).nonNulls};
+    for (final root in roots.difference(watchedRoots)) {
+      watchedRoots.add(root);
+      subscriptions.add(Directory(root).watch(recursive: true).listen(onChange));
+    }
+  };
+
+  watchNewRoots();
+
+  void onDependencies(FileSystemEvent event) {
+    final name = event.path.split('/').last;
+    if (name == 'pubspec.lock' || name == 'package_config.json') {
+      if (!done.isCompleted) {
+        done.complete(true);
+      }
+    }
   }
 
-  await for (final line in stdin.transform(utf8.decoder).transform(const LineSplitter())) {
-    if (line == 'q') {
-      break;
-    }
-    if (line.isNotEmpty) {
-      filter = line;
-    }
-    serialize(runSelected);
+  subscriptions
+    ..add(Directory.current.watch().listen(onDependencies))
+    ..add(Directory('.dart_tool').watch().listen(onDependencies))
+    ..add(
+      input.listen((line) {
+        if (line == 'q') {
+          if (!done.isCompleted) {
+            done.complete(false);
+          }
+          return;
+        }
+        if (line.isNotEmpty) {
+          filter = line;
+        }
+        serialize(runSelected);
+      }),
+    );
+  stdout.writeln(
+    'Watching ${watchedRoots.length} package roots. Enter reruns, typing text sets the name filter, q quits.',
+  );
+
+  final restart = await done.future;
+  debounce?.cancel();
+  for (final subscription in subscriptions) {
+    await subscription.cancel();
   }
   await busy;
   await pool.exit();
   await compiler.quit();
-  exit(0);
+  return (filter: filter, restart: restart);
 }
 
-/// The URI the entrypoint imports [path] with, which the compiler needs to
-/// invalidate it.
-Uri _importUri(String path) {
-  final root = '${Directory.current.path}/';
-  final relative = path.startsWith(root) ? path.substring(root.length) : path;
-  if (relative.startsWith('lib/')) {
-    return Uri.parse('package:${_packageName()}/${relative.substring('lib/'.length)}');
+/// Where the packages of this project live, from its package config.
+class _PackageConfig {
+  _PackageConfig(this._packages);
+
+  factory _PackageConfig.load() {
+    final file = File('.dart_tool/package_config.json');
+    final json = jsonDecode(file.readAsStringSync()) as Map;
+    final packages = [
+      for (final package in (json['packages'] as List).cast<Map>())
+        () {
+          // A root URI without a trailing slash would lose its last segment
+          // when resolving the library path against it.
+          final root = file.uri.resolve(_withSlash(package['rootUri'] as String));
+          final lib = root.resolve(package['packageUri'] as String? ?? 'lib/');
+          return (
+            name: package['name'] as String,
+            root: _withoutSlash(root.toFilePath()),
+            lib: _withSlash(lib.toFilePath()),
+          );
+        }(),
+    ]..sort((a, b) => b.lib.length.compareTo(a.lib.length));
+    return _PackageConfig(packages);
   }
-  return File(relative).absolute.uri;
+
+  /// Longest library path first, so a nested package wins.
+  final List<({String name, String root, String lib})> _packages;
+
+  /// The URI the compiler knows [path] by: `package:` for a library of a
+  /// package, a file URI for anything else, like a test file.
+  Uri importUri(String path) {
+    final absolute = File(path).absolute.path;
+    for (final package in _packages) {
+      if (absolute.startsWith(package.lib)) {
+        return Uri.parse('package:${package.name}/${absolute.substring(package.lib.length)}');
+      }
+    }
+    return File(absolute).uri;
+  }
+
+  /// The root directory of the package that contains [path].
+  String? rootOf(String path) {
+    for (final package in _packages) {
+      if (path.startsWith(package.lib)) {
+        return package.root;
+      }
+    }
+    return null;
+  }
 }
+
+String _withSlash(String path) => path.endsWith('/') ? path : '$path/';
+
+String _withoutSlash(String path) => path.endsWith('/') ? path.substring(0, path.length - 1) : path;
 
 String _packageName() {
   final name = RegExp(r'^name:\s*(\S+)', multiLine: true).firstMatch(File('pubspec.yaml').readAsStringSync());
@@ -499,26 +612,34 @@ void _writeIfChanged(File file, String content) {
   }
 }
 
-/// Paths, sizes and modification times of every compile input.
+/// Sizes and modification times of every file the last compile read, or
+/// null before the first compile.
+///
+/// Covers path dependencies, the pub cache and the Flutter SDK, as the
+/// compiler lists every source it read. A new test file changes the
+/// generated entrypoint, which is one of them.
 ///
 /// shortcut: misses changes to assets in build/unit_test_assets, which
 /// `flutter test` regenerates; run `flutter test` once after asset changes.
-String _fingerprint() {
-  final inputs = <String>[];
-  for (final dir in ['lib', 'test']) {
-    for (final entity in Directory(dir).listSync(recursive: true)) {
-      if (entity is File && entity.path.endsWith('.dart')) {
-        final stat = entity.statSync();
-        inputs.add('${entity.path}:${stat.size}:${stat.modified.microsecondsSinceEpoch}');
-      }
-    }
+String? _fingerprint(File sourcesFile) {
+  if (!sourcesFile.existsSync()) {
+    return null;
   }
-  for (final path in ['pubspec.lock', '.dart_tool/package_config.json']) {
-    final stat = File(path).statSync();
-    inputs.add('$path:${stat.size}:${stat.modified.microsecondsSinceEpoch}');
-  }
-  inputs.sort();
+  final paths = [...sourcesFile.readAsLinesSync(), 'pubspec.lock', '.dart_tool/package_config.json'];
+  final inputs = [
+    for (final path in paths)
+      if (path.isNotEmpty) '$path:${_stamp(File(path))}',
+  ];
   return inputs.join('\n');
+}
+
+/// Size and modification time, or `missing` for a deleted file.
+String _stamp(File file) {
+  final stat = file.statSync();
+  if (stat.type == FileSystemEntityType.notFound) {
+    return 'missing';
+  }
+  return '${stat.size}:${stat.modified.microsecondsSinceEpoch}';
 }
 
 /// The incremental frontend server, kept alive across recompiles.
@@ -535,7 +656,8 @@ class _FrontendServer {
       sdk.patchedSdk,
       '--target=flutter',
       '--incremental',
-      '--no-print-incremental-dependencies',
+      // Lists every source it reads, so the runner can watch them.
+      '--print-incremental-dependencies',
       '-Ddart.vm.profile=false',
       '-Ddart.vm.product=false',
       if (options.asserts) '--enable-asserts',
@@ -554,12 +676,35 @@ class _FrontendServer {
   String? _boundary;
   Completer<String?>? _result;
 
+  /// Every source the program compiles from, as the compiler knows them.
+  final Set<Uri> sources = {};
+
+  /// [sources] that are files, without the SDK the compiler ships.
+  List<String> get sourcePaths {
+    return [
+      for (final uri in sources)
+        if (uri.scheme == 'file') uri.toFilePath(),
+    ]..sort();
+  }
+
   void _onLine(String line) {
     if (_boundary == null && line.startsWith('result ')) {
       _boundary = line.substring('result '.length);
       return;
     }
     final boundary = _boundary;
+    if (boundary != null) {
+      // Between "result <boundary>" and the boundary line, "+<uri>" and
+      // "-<uri>" list sources the compile added and removed.
+      if (line.startsWith('+')) {
+        sources.add(Uri.parse(line.substring(1)));
+        return;
+      }
+      if (line.startsWith('-')) {
+        sources.remove(Uri.parse(line.substring(1)));
+        return;
+      }
+    }
     if (boundary != null && line.startsWith('$boundary ')) {
       // "<boundary> <output dill> <error count>"
       final parts = line.split(' ');
