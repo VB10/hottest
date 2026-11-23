@@ -5,15 +5,17 @@ A Dart package without `flutter_test` runs on warm Dart VM workers instead, with
 It runs the same tests as `flutter test`, with the same outcome, on the suites of 20 popular Flutter packages.
 
 - Compiles one entrypoint with all test files, only when a source changed, and incrementally.
-- Hands out single tests to warm workers, longest first, so one long file no longer sets the wall time.
-- Runs the tests that failed last time first, so a red result shows up within seconds.
-  `--test-randomize-ordering-seed` turns both orders off.
+- A worker runs a whole file in declaration order, like `dart test`, so `setUpAll` and lazily created state run once per file.
+  Files go out longest first, and idle workers take tests from the end of files still running, so one long file no longer sets the wall time.
+  They leave a file alone when setting it up again, measured as its first test in a worker, costs more than half of the time left on it.
+- Runs the files with tests that failed last time first, so a red result shows up within seconds.
+  `--test-randomize-ordering-seed` shuffles files and tests instead.
 - Prints a test's output only when it fails.
 - Shows a live view in an interactive terminal: a progress bar with counts and the time left, every worker with the test it runs and for how long, and failures as they happen.
   Without a terminal, or with `CI` set, it prints a character per test instead.
 - Kills and replaces a worker whose test runs past 90 seconds.
-- Replays a failed test in a fresh worker, after the earlier tests of its file.
-  When it passes there, it depends on state an earlier test left behind: it counts as flaky and fails the run, and the runner lists the candidates.
+- Replays the failed tests of a file in a fresh worker, alone first, then after the earlier tests of their file when they fail alone too.
+  A test that passes there depends on state another test left behind: it counts as flaky and fails the run, and the runner lists the candidates.
 - `--watch` hot reloads saved files into the warm workers and reruns the selected tests.
   It watches every package the tests compile from: this project, path dependencies, the pub cache and the Flutter SDK.
   A changed `pubspec.lock` or package config restarts compiler and workers.
@@ -58,6 +60,9 @@ The packages for each Dart version are resolved once into `~/.cache/shuttle`.
 
 Every file is set up like `flutter test` does it.
 Its golden files compare next to the file, its closest `flutter_test_config.dart` wraps its tests, and `@TestOn` and `testOn` leave out tests for other platforms.
+`@Timeout`, `@Skip` and `@Tags` at the top of the file apply to its tests when they are literals.
+From `dart_test.yaml`, `timeout`, `test_on`, `skip` and the `skip` and `timeout` of `tags` apply.
+`retry`, `concurrency`, `paths` and presets are not read.
 A file that does not compile fails as `loading <file>`, and the other files still run.
 
 The runner bundles the assets into `build/unit_test_assets` with a trivial `flutter test` run, only when `pubspec.yaml`, the lockfile or an asset changed.
@@ -80,7 +85,7 @@ dart path/to/shuttle/bin/shuttle.dart \
 ```
 
 - `--total-shards` and `--shard-index` split the selected tests round-robin, so every shard gets a similar mix.
-- `--test-randomize-ordering-seed` shuffles the order instead of running the longest tests first, and prints the seed to rerun the same order.
+- `--test-randomize-ordering-seed` shuffles files and their tests instead of running the longest files first, and prints the seed to rerun the same order.
 - `--file-reporter=json:<path>` writes the event protocol of `dart test --reporter json`, with the line of every test.
   `--file-reporter=junit:<path>` writes JUnit XML.
   Both list a failure with its output.
