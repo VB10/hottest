@@ -37,6 +37,7 @@ import 'dart:isolate';
 import 'dart:math';
 
 import 'package:robot_runner/src/coverage.dart';
+import 'package:robot_runner/src/retained_initializers.dart';
 import 'package:robot_runner/src/shared_test_variables.dart';
 import 'package:robot_runner/src/static_state.dart';
 import 'package:robot_runner/src/test_report.dart';
@@ -179,6 +180,14 @@ Future<({String? filter, bool restart})> _watchSession(
   final compiler = await _FrontendServer.start(sdk, dill, options);
   await compiler.compile(entry);
   stdout.writeln('compiled in ${phase.elapsedMilliseconds}ms');
+  // The compiled content of the project's files, path dependencies
+  // included, to see what a change does to variables hot reload keeps.
+  // The pub cache and the SDK would cost too much memory.
+  final project = '${Directory.current.path}/';
+  final compiled = {
+    for (final path in compiler.sourcePaths)
+      if (path.startsWith(project)) path: File(path).readAsStringSync(),
+  };
 
   phase = Stopwatch()..start();
   final pool = _WorkerPool(sdk, dill, options);
@@ -208,7 +217,14 @@ Future<({String? filter, bool restart})> _watchSession(
   final done = Completer<bool>();
   final subscriptions = <StreamSubscription<Object?>>[];
   final watchedRoots = <String>{};
-  final changed = <Uri>{};
+  // Import URI to the path that changed.
+  final changed = <Uri, String>{};
+  void restartWorkers() {
+    if (!done.isCompleted) {
+      done.complete(true);
+    }
+  }
+
   Timer? debounce;
   // Assigned below, after onChange, which it registers.
   late final void Function() watchNewRoots;
@@ -232,12 +248,27 @@ Future<({String? filter, bool restart})> _watchSession(
     if (!compiler.sources.contains(uri) && !compiler.sources.contains(File(event.path).absolute.uri)) {
       return;
     }
-    changed.add(uri);
+    changed[uri] = File(event.path).absolute.path;
     debounce?.cancel();
     debounce = Timer(const Duration(milliseconds: 50), () {
-      final files = changed.toList();
+      final files = changed.keys.toList();
+      final paths = changed.values.toList();
       changed.clear();
       serialize(() async {
+        final contents = {
+          for (final path in paths)
+            if (File(path).existsSync()) path: File(path).readAsStringSync(),
+        };
+        final retained = [
+          for (final MapEntry(key: path, value: content) in contents.entries)
+            for (final name in changedInitializers(before: compiled[path], after: content))
+              '${path.split('/').last} $name',
+        ];
+        if (retained.isNotEmpty) {
+          stdout.writeln('${retained.join(', ')} changed its initializer, restarting workers.');
+          restartWorkers();
+          return;
+        }
         final stopwatch = Stopwatch()..start();
         final delta = await compiler.recompile(entry, files);
         if (delta == null) {
@@ -248,10 +279,12 @@ Future<({String? filter, bool restart})> _watchSession(
         final reloaded = await pool.hotReload(delta);
         if (!reloaded) {
           compiler.reject();
-          stdout.writeln('hot reload rejected the change, restart the watcher');
+          stdout.writeln('Restarting workers.');
+          restartWorkers();
           return;
         }
         compiler.accept();
+        compiled.addAll(contents);
         names = await pool.redeclare();
         watchNewRoots();
         stdout.writeln(
@@ -1343,7 +1376,9 @@ class _Worker {
     for (final isolate in isolates) {
       final report = await service.reloadSources(isolate.id!, rootLibUri: File(delta).absolute.uri.toString());
       if (report.success != true) {
-        stdout.writeln('worker $id: reload failed ${report.json}');
+        final notices = (report.json?['notices'] as List?)?.cast<Map>() ?? const [];
+        final reasons = notices.map((it) => it['message'] ?? it['kind']).nonNulls;
+        stdout.writeln('Hot reload rejected the change: ${reasons.isEmpty ? report.json : reasons.join(', ')}');
         return false;
       }
     }

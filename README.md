@@ -13,6 +13,8 @@ Runs the robot tests of a Flutter project in warm `flutter_tester` workers inste
 - `--watch` hot reloads saved files into the warm workers and reruns the selected tests.
   It watches every package the tests compile from: this project, path dependencies, the pub cache and the Flutter SDK.
   A changed `pubspec.lock` or package config restarts compiler and workers.
+  Hot reload keeps the values of globals and statics, so a changed `final` or `var` initializer restarts the workers instead, and so does a change hot reload rejects.
+  Constants reload.
 - The compile cache covers the same files, as the compiler lists every source it reads.
 
 ## Usage
