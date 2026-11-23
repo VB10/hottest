@@ -27,6 +27,7 @@
 //          [--fresh-worker-per-test] [--check-static-state] [--verbose]
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi' show Abi;
 import 'dart:io';
 import 'dart:isolate';
 
@@ -537,16 +538,34 @@ class _FlutterSdk {
     }
     // puro pins the project's Flutter version in .puro.json.
     final env = (jsonDecode(File('.puro.json').readAsStringSync()) as Map)['env'] as String;
-    return _FlutterSdk('${Platform.environment['HOME']}/.puro/envs/$env/flutter');
+    final environment = Platform.environment;
+    final puro = environment['PURO_ROOT'] ?? '${environment['HOME'] ?? environment['USERPROFILE']}/.puro';
+    return _FlutterSdk('$puro/envs/$env/flutter');
   }
 
   final String root;
 
+  static final _exe = Platform.isWindows ? '.exe' : '';
+
+  /// The engine artifacts of the host, where flutter_tester lives.
+  ///
+  /// The darwin-x64 artifacts are universal binaries that also run on
+  /// Apple silicon.
+  static String get _host => switch (Abi.current()) {
+    Abi.macosArm64 || Abi.macosX64 => 'darwin-x64',
+    Abi.linuxX64 => 'linux-x64',
+    Abi.linuxArm64 => 'linux-arm64',
+    Abi.windowsX64 => 'windows-x64',
+    Abi.windowsArm64 => 'windows-arm64',
+    final abi => throw UnsupportedError('flutter_tester does not run on $abi'),
+  };
+
+  String get flutter => '$root/bin/flutter${Platform.isWindows ? '.bat' : ''}';
   String get cache => '$root/bin/cache';
-  String get engine => '$cache/artifacts/engine/darwin-x64';
-  String get tester => '$engine/flutter_tester';
+  String get engine => '$cache/artifacts/engine/$_host';
+  String get tester => '$engine/flutter_tester$_exe';
   String get icu => '$engine/icudtl.dat';
-  String get aotRuntime => '$cache/dart-sdk/bin/dartaotruntime';
+  String get aotRuntime => '$cache/dart-sdk/bin/dartaotruntime$_exe';
   String get frontendServer => '$cache/dart-sdk/bin/snapshots/frontend_server_aot.dart.snapshot';
   String get patchedSdk => '$cache/artifacts/engine/common/flutter_patched_sdk/';
 }
@@ -981,7 +1000,7 @@ class _Worker {
         '--flutter-assets-dir=build/unit_test_assets',
         dill.path,
       ],
-      environment: {'FLUTTER_TEST': 'true', 'APP_NAME': 'my_app', 'UNIT_TEST_ASSETS': 'build/unit_test_assets'},
+      environment: {'FLUTTER_TEST': 'true', 'APP_NAME': _packageName(), 'UNIT_TEST_ASSETS': 'build/unit_test_assets'},
     );
     return _Worker._(id, process);
   }
