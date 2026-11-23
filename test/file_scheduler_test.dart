@@ -53,10 +53,30 @@ void main() {
       'a_test.dart': [0, 1, 2, 3, 4],
     }, expectedMs: (_) => null);
     expect(scheduler.next(1), 0);
-    scheduler.finished(0, ms: 1300);
+    scheduler.finished(0, ms: 1300, setUpAllMs: 1200);
     expect(scheduler.next(2), isNull);
     expect(scheduler.next(1), 1);
     scheduler.finished(1, ms: 2);
+    expect(scheduler.next(2), isNull);
+  });
+
+  test('shares a file on a cold run when its setUpAll is cheap', () {
+    final scheduler = FileScheduler({
+      'a_test.dart': [0, 1, 2, 3, 4],
+    }, expectedMs: (_) => null);
+    expect(scheduler.next(1), 0);
+    scheduler.finished(0, ms: 500, setUpAllMs: 10);
+    expect(scheduler.next(2), 4);
+  });
+
+  test('keeps a file on its worker when its first test was slower than the others', () {
+    final scheduler = FileScheduler({
+      'a_test.dart': [0, 1, 2, 3, 4],
+    }, expectedMs: (_) => null);
+    expect(scheduler.next(1), 0);
+    scheduler.finished(0, ms: 500, setUpAllMs: 10);
+    expect(scheduler.next(1), 1);
+    scheduler.finished(1, ms: 5);
     expect(scheduler.next(2), isNull);
   });
 

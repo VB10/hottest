@@ -1939,7 +1939,7 @@ class _WorkerPool {
           );
           results[index] = result;
           // The round trip, as thousands of tiny tests take mostly that.
-          scheduler.finished(index, ms: roundTrip.elapsedMilliseconds);
+          scheduler.finished(index, ms: roundTrip.elapsedMilliseconds, setUpAllMs: result.setUpAllMs);
           progress.finished(
             worker.id,
             file,

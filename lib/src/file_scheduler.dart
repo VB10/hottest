@@ -8,9 +8,10 @@ import 'dart:math';
 ///
 /// Once every file is claimed, an idle worker takes tests from the end of
 /// the file with the most time left, unless setting the file up again costs
-/// more than half of that time. Setting up is what the first test of a file
-/// in a worker takes: its setUpAll, and state its tests create lazily. A
-/// file is only shared after its first test reported that.
+/// more than half of that time. Setting up is the file's setUpAll, and state
+/// its tests create lazily: what its first test takes longer than the
+/// others. A file is only shared after its first test reported that, which
+/// also estimates its other tests when no run before timed them.
 class FileScheduler {
   /// [testsByFile] in the order to claim the files, each in the order to
   /// run its tests. [expectedMs] is how long a test took last time, null for
@@ -33,8 +34,8 @@ class FileScheduler {
   /// The files each worker ran a test of, so their setUpAll already ran.
   final Map<int, Set<String>> _setUp = {};
 
-  /// What the first test of a file in a worker took.
-  final Map<String, int> _setUpMs = {};
+  /// What the first test of a file in a worker took, and its setUpAll.
+  final Map<String, ({int index, int ms, int setUpAllMs})> _first = {};
 
   /// Tests that were the first of their file in their worker.
   final Set<int> _firsts = {};
@@ -130,14 +131,18 @@ class FileScheduler {
     _notify();
   }
 
-  /// Records that a test finished after [ms].
-  void finished(int index, {required int ms}) {
+  /// Records that a test finished after [ms], of which its file's setUpAll
+  /// took [setUpAllMs].
+  void finished(int index, {required int ms, int setUpAllMs = 0}) {
     final file = _fileOf[index];
     if (file == null) {
       return _notify();
     }
     if (_firsts.contains(index)) {
-      _setUpMs.update(file, (before) => max(before, ms), ifAbsent: () => ms);
+      final before = _first[file];
+      if (before == null || ms > before.ms) {
+        _first[file] = (index: index, ms: ms, setUpAllMs: setUpAllMs);
+      }
     } else {
       final ran = _ran[file] ?? (ms: 0, count: 0);
       _ran[file] = (ms: ran.ms + ms, count: ran.count + 1);
@@ -165,7 +170,7 @@ class FileScheduler {
       if (tests.length < 2) {
         continue;
       }
-      final setUpMs = _setUpMs[file];
+      final setUpMs = _setUpMsOf(file);
       // Its first test is still running, sharing it might repeat an
       // expensive set up.
       if (setUpMs == null) {
@@ -188,7 +193,28 @@ class FileScheduler {
   /// How long a test of [file] takes, null when nothing says so yet.
   int? _estimateMs(String file, int index) {
     final ran = _ran[file];
-    return _expectedMs(index) ?? (ran == null ? null : ran.ms ~/ ran.count);
+    final first = _first[file];
+    return _expectedMs(index) ??
+        (ran != null ? ran.ms ~/ ran.count : null) ??
+        (first == null ? null : max(1, first.ms - first.setUpAllMs));
+  }
+
+  /// What a worker spends on [file] before its first test there: its
+  /// setUpAll, and what its first test took longer than the others, null
+  /// before its first test finished.
+  int? _setUpMsOf(String file) {
+    final first = _first[file];
+    if (first == null) {
+      return null;
+    }
+    // What the first test takes on its own, from the other tests that ran,
+    // or the run before. Without either, only setUpAll is known.
+    final ran = _ran[file];
+    final alone = ran != null ? ran.ms ~/ ran.count : _expectedMs(first.index);
+    if (alone == null) {
+      return first.setUpAllMs;
+    }
+    return max(first.setUpAllMs, first.ms - alone);
   }
 
   /// How long [tests] of [file] take, null when nothing says so yet.
