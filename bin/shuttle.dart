@@ -1164,7 +1164,7 @@ Future<File> _writeEntry(List<String> testFiles, {required _Sdk sdk}) async {
     final execute = config == null ? '(main) async => main()' : '${configAliases[config]}.testExecutable';
     // The file's declarer wraps the config too, so the config's setUp only
     // applies to this file, as in its own isolate.
-    buffer.writeln("  await declareFile('$name', () async {");
+    buffer.writeln("  await declareFile('$name', config: ${config == null ? 'null' : "'$config'"}, () async {");
     if (flutter) {
       buffer.writeln("    goldenFileComparator = LocalFileComparator(Uri.parse('${File(file).absolute.uri}'));");
     }
@@ -1191,7 +1191,21 @@ Future<File> _writeEntry(List<String> testFiles, {required _Sdk sdk}) async {
   }
   buffer
     ..writeln('}')
-    ..writeln('Future<void> main() => runWorker(_main, (main) => main());');
+    ..writeln('Future<void> main() {');
+  if (flutter) {
+    // Which test binding a file's declaration installed, or found.
+    buffer
+      ..writeln('  currentBinding = () {')
+      ..writeln('    try {')
+      ..writeln("      return '\${TestWidgetsFlutterBinding.instance.runtimeType}';")
+      ..writeln('    } on Object {')
+      ..writeln('      return null;')
+      ..writeln('    }')
+      ..writeln('  };');
+  }
+  buffer
+    ..writeln('  return runWorker(_main, (main) => main());')
+    ..writeln('}');
   final entry = File('$_outDir/entry.dart');
   _writeIfChanged(entry, buffer.toString());
   return entry;
@@ -1806,7 +1820,7 @@ class _WorkerPool {
 
   /// The test files, relative to `test/`, this pool's workers declare. All
   /// files the other pools don't take when null.
-  final Set<String>? files;
+  Set<String>? files;
 
   int get workerCount => _workers.length;
 
@@ -1824,10 +1838,19 @@ class _WorkerPool {
 
   /// Starts one worker and returns the files it left out for their binding.
   Future<List<String>> start() async {
-    final worker = await _spawn();
-    _workers.add(worker);
+    var worker = await _spawn();
     final declared = await worker.ready;
     declarations = declared.tests;
+    if (declared.otherBinding.isNotEmpty) {
+      // Declaring a file runs its main and config, also of the files it
+      // left out, which may set up their binding on this one. The pool's
+      // workers declare only its own files from now on.
+      files = {for (final declaration in declarations) _split(declaration.name).$1};
+      await worker.exit();
+      worker = await _spawn();
+      await worker.ready;
+    }
+    _workers.add(worker);
     if (_options.fileReporters.isNotEmpty) {
       _located = _locate();
     }

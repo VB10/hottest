@@ -68,6 +68,47 @@ final Set<String>? _ownFiles = Platform.environment['SHUTTLE_FILES']?.split('\n'
 /// installed. Their tests run in other workers.
 final Set<String> _otherBinding = {};
 
+/// The class name of the test binding installed now, null before one is.
+/// The entry of a Flutter project sets it.
+String? Function() currentBinding = () => null;
+
+/// The binding flutter_test installs when a file asks for none in particular.
+const _defaultBinding = 'AutomatedTestWidgetsFlutterBinding';
+
+/// The file whose declaration installed this worker's binding, and its config.
+({String path, String? config})? _installer;
+
+/// Whether the file at [path] with [config] wants [binding], which an earlier
+/// file installed. Its ensureInitialized returns any installed binding
+/// without complaint, so a file that wants the default one would silently
+/// run on another. It wants another one when its source installs it too, or
+/// when the installer's config installed it and this file shares that config.
+bool _wantsBinding(String path, String? config, String binding) {
+  // A file may use the binding through a library without naming it, the
+  // default binding suits a file that asked for none.
+  if (binding == _defaultBinding) {
+    return true;
+  }
+  if (_sourceNames(path, binding)) {
+    return true;
+  }
+  final installer = _installer;
+  if (installer == null) {
+    return false;
+  }
+  return installer.config == config && !_sourceNames(installer.path, binding);
+}
+
+/// Whether the file at [path] installs [binding] itself, with
+/// `ensureInitialized()` or its constructor, not only names it.
+bool _sourceNames(String path, String binding) {
+  final source = File('test/$path');
+  if (!source.existsSync()) {
+    return false;
+  }
+  return RegExp('\\b$binding\\s*(\\.ensureInitialized\\b|\\()').hasMatch(source.readAsStringSync());
+}
+
 /// Test files that use the Flutter test binding, by what they declare.
 final Set<String> _bindingFiles = {};
 
@@ -160,7 +201,8 @@ final Metadata _config = () {
 /// setUp only applies to the file it wraps.
 ///
 /// A worker has one test binding, the first file that installs one decides.
-/// A file that installs another one is left out and reported to the runner.
+/// A file that installs another one, or wants the default one where another
+/// is installed, is left out and reported to the runner.
 ///
 /// [testOn], [timeout], [skip] and [tags] come from the file's library
 /// annotations, the project's dart_test.yaml applies below them.
@@ -171,10 +213,12 @@ Future<void> declareFile(
   Timeout? timeout,
   Object? skip,
   List<String> tags = const [],
+  String? config,
 }) async {
   if (!ownsFile(path)) {
     return;
   }
+  final bindingBefore = currentBinding();
   final declarer = Declarer(
     collectTraces: _locate,
     metadata: _config.merge(
@@ -196,6 +240,15 @@ Future<void> declareFile(
     _otherBinding.add(path);
     return;
   }
+  final binding = currentBinding();
+  if (binding != null) {
+    if (bindingBefore == null) {
+      _installer = (path: path, config: config);
+    } else if (!_wantsBinding(path, config, binding)) {
+      _otherBinding.add(path);
+      return;
+    }
+  }
   _filePaths.add(path);
   _fileGroups.add(declarer.build());
 }
@@ -209,6 +262,7 @@ Future<void> _runWorker(
   // Called again after a hot reload, so the tests run the reloaded code.
   Future<Suite> declare() async {
     _otherBinding.clear();
+    // The binding outlives a hot reload, and so does who installed it.
     _fileGroups.clear();
     _filePaths.clear();
     await testExecutable(testMain);
