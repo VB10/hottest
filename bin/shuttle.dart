@@ -881,8 +881,9 @@ Future<File> _writeEntry(List<String> testFiles, {required _Sdk sdk}) async {
         ..writeln('        setUpAll(() => comparator = goldenFileComparator);')
         ..writeln('        setUp(() => goldenFileComparator = comparator);');
     }
+    final testOn = _testOnOf(file);
     buffer
-      ..writeln('      });')
+      ..writeln(testOn == null ? '      });' : '      }, testOn: ${jsonEncode(testOn)});')
       ..writeln('    });')
       ..writeln('  }');
   }
@@ -892,6 +893,12 @@ Future<File> _writeEntry(List<String> testFiles, {required _Sdk sdk}) async {
   final entry = File('$_outDir/entry.dart');
   _writeIfChanged(entry, buffer.toString());
   return entry;
+}
+
+/// The platform selector of the `@TestOn` annotation of [testFile].
+String? _testOnOf(String testFile) {
+  final annotation = RegExp(r'''^@TestOn\(\s*(['"])(.+?)\1\s*\)''', multiLine: true);
+  return annotation.firstMatch(File(testFile).readAsStringSync())?.group(2);
 }
 
 /// The closest `flutter_test_config.dart` to [testFile], in its directory

@@ -7,6 +7,7 @@ import 'dart:io';
 // export Declarer, Group and Test yet.
 import 'package:test_api/src/backend/declarer.dart';
 import 'package:test_api/src/backend/group.dart';
+import 'package:test_api/src/backend/operating_system.dart';
 import 'package:test_api/src/backend/runtime.dart';
 import 'package:test_api/src/backend/suite.dart';
 import 'package:test_api/src/backend/suite_platform.dart';
@@ -44,6 +45,10 @@ Future<void> runWorker(
   return done.future;
 }
 
+/// Tests for other platforms, like `@TestOn('browser')`, are left out like
+/// `flutter test` does.
+final _platform = SuitePlatform(Runtime.vm, os: OperatingSystem.findByIoName(Platform.operatingSystem));
+
 /// Errors of the test that runs right now.
 List<String>? _currentErrors;
 
@@ -62,7 +67,9 @@ bool ownsFile(String path) => _ownFiles?.contains(path) ?? true;
 ///
 /// A worker has one test binding, the first file that installs one decides.
 /// A file that installs another one is left out and reported to the runner.
-void declareFile(String path, void Function() declare) {
+///
+/// [testOn] is the platform selector of the file's `@TestOn` annotation.
+void declareFile(String path, void Function() declare, {String? testOn}) {
   if (!ownsFile(path)) {
     return;
   }
@@ -75,7 +82,7 @@ void declareFile(String path, void Function() declare) {
       }
       _otherBinding.add(path);
     }
-  });
+  }, testOn: testOn);
 }
 
 Future<void> _runWorker(
@@ -104,6 +111,9 @@ Future<void> _runWorker(
         }
         // groups[1] is the group of the file, see declareFile.
         if (_otherBinding.contains(groups.elementAtOrNull(1)?.name)) {
+          continue;
+        }
+        if (!entry.metadata.testOn.evaluate(_platform)) {
           continue;
         }
         tests.add((test: entry, groups: groups));
