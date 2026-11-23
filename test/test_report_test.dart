@@ -22,6 +22,13 @@ final _report = TestReport([
     output: 'printed \u001b[31mred\u001b[0m',
   ),
   const TestRecord(file: 'test/b/b_test.dart', name: 'skipped', outcome: TestOutcome.skipped, duration: Duration.zero),
+  const TestRecord(
+    file: 'test/b/b_test.dart',
+    name: 'flaky',
+    outcome: TestOutcome.flaky,
+    duration: Duration(milliseconds: 10),
+    errors: ['Expected: 3'],
+  ),
 ]);
 
 void main() {
@@ -54,8 +61,15 @@ void main() {
       expect(types, ['print', 'error', 'testDone']);
     });
 
-    test('a skipped test is done with skipped', () {
+    test('a flaky test fails with a flaky error', () {
       final done = events.lastWhere((e) => e['type'] == 'testDone');
+      expect(done, containsPair('result', 'failure'));
+      final errors = events.where((e) => e['type'] == 'error' && e['testID'] == done['testID']);
+      expect(errors.first['error'], startsWith('flaky:'));
+    });
+
+    test('a skipped test is done with skipped', () {
+      final done = events.lastWhere((e) => e['type'] == 'testDone' && e['skipped'] == true);
       expect(done, containsPair('skipped', true));
       expect(done, containsPair('result', 'success'));
     });
@@ -65,7 +79,7 @@ void main() {
     final xml = _report.toJUnitXml();
 
     test('counts per run and per file', () {
-      expect(xml, contains('<testsuites tests="3" failures="1" skipped="1" time="1.500">'));
+      expect(xml, contains('<testsuites tests="4" failures="2" skipped="1" time="1.510">'));
       expect(xml, contains('<testsuite name="test/a_test.dart" tests="2" failures="1" skipped="0" time="1.500">'));
       expect(xml, contains('classname="test.b.b_test"'));
     });
@@ -81,6 +95,10 @@ void main() {
 
     test('a skipped test is marked', () {
       expect(xml, contains('<skipped/>'));
+    });
+
+    test('a flaky test is a failure that says so', () {
+      expect(xml, contains('<failure message="flaky: failed after other tests'));
     });
   });
 }

@@ -14,7 +14,7 @@ class TestReport {
   /// In the order they are reported.
   final List<TestRecord> tests;
 
-  int get failures => tests.where((it) => it.outcome == TestOutcome.failed).length;
+  int get failures => tests.where((it) => it.outcome == TestOutcome.failed || it.outcome == TestOutcome.flaky).length;
 
   int get skipped => tests.where((it) => it.outcome == TestOutcome.skipped).length;
 
@@ -78,13 +78,16 @@ class TestReport {
         if (output != null && output.isNotEmpty) {
           emit('print', {'testID': testId, 'messageType': 'print', 'message': output}, time);
         }
+        if (test.outcome == TestOutcome.flaky) {
+          emit('error', {'testID': testId, 'error': _flakyMessage, 'stackTrace': '', 'isFailure': true}, time);
+        }
         for (final error in test.errors) {
           emit('error', {'testID': testId, 'error': error, 'stackTrace': '', 'isFailure': true}, time);
         }
         time += test.duration.inMilliseconds;
         emit('testDone', {
           'testID': testId,
-          'result': test.outcome == TestOutcome.failed ? 'failure' : 'success',
+          'result': test.failed ? 'failure' : 'success',
           'skipped': test.outcome == TestOutcome.skipped,
           'hidden': false,
         }, time);
@@ -126,6 +129,10 @@ class TestReport {
           case TestOutcome.failed:
             final message = test.errors.isEmpty ? 'failed' : test.errors.first.split('\n').first;
             buffer.writeln('      <failure message="${_xml(message)}">${_xml(test.errors.join('\n\n'))}</failure>');
+          case TestOutcome.flaky:
+            buffer.writeln(
+              '      <failure message="${_xml(_flakyMessage)}">${_xml(test.errors.join('\n\n'))}</failure>',
+            );
           case TestOutcome.skipped:
             buffer.writeln('      <skipped/>');
           case TestOutcome.passed:
@@ -143,7 +150,15 @@ class TestReport {
   }
 }
 
-enum TestOutcome { passed, failed, skipped }
+enum TestOutcome {
+  passed,
+  failed,
+  skipped,
+
+  /// Failed after other tests in a shared worker and passed alone: it
+  /// depends on what earlier tests left behind.
+  flaky,
+}
 
 /// One test and how it ended.
 class TestRecord {
@@ -177,7 +192,11 @@ class TestRecord {
 
   /// What the test printed, only kept for failures.
   final String? output;
+
+  bool get failed => outcome == TestOutcome.failed || outcome == TestOutcome.flaky;
 }
+
+const _flakyMessage = 'flaky: failed after other tests in a shared worker, passed alone in a fresh one';
 
 Map<String, Object?> _metadata({required bool skipped}) => {'skip': skipped, 'skipReason': null};
 

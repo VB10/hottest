@@ -58,7 +58,7 @@ String summaryLine({
   required int failed,
   required int skipped,
   required Duration took,
-  int orderDependent = 0,
+  int flaky = 0,
   required int workers,
   required bool color,
 }) {
@@ -67,7 +67,7 @@ String summaryLine({
     if (failed > 0) paint(_red, '✗ $failed failed'),
     paint(_green, '✓ $passed passed'),
     if (skipped > 0) paint(_yellow, '○ $skipped skipped'),
-    if (orderDependent > 0) paint(_yellow, '⚠ $orderDependent passed only in a fresh worker, see above'),
+    if (flaky > 0) paint(_yellow, '⚠ $flaky flaky'),
     paint(_dim, 'in ${formatDuration(took)} on $workers workers'),
   ].join('  ');
 }
@@ -98,7 +98,7 @@ class DotProgress implements Progress {
     _wroteDots = true;
     _out.write(switch (outcome) {
       TestOutcome.passed => '.',
-      TestOutcome.failed => 'F',
+      TestOutcome.failed || TestOutcome.flaky => 'F',
       TestOutcome.skipped => 's',
     });
   }
@@ -243,7 +243,7 @@ class LiveState {
     switch (outcome) {
       case TestOutcome.passed:
         passed++;
-      case TestOutcome.failed:
+      case TestOutcome.failed || TestOutcome.flaky:
         failed++;
       case TestOutcome.skipped:
         skipped++;

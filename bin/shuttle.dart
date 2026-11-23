@@ -132,16 +132,17 @@ Future<int> _runOnce(_Options options) async {
 
   _report(names, results);
   _writeFileReports(options, pool.declarations, results);
-  final failed = results.values.where((r) => !r.passed).length;
+  final failed = results.values.where((r) => r.outcome == TestOutcome.failed).length;
+  final flaky = results.values.where((r) => r.outcome == TestOutcome.flaky).length;
   final skipped = results.values.where((r) => r.skipped).length;
   final testMs = results.values.fold<int>(0, (sum, r) => sum + r.ms);
   final isInteractive = isInteractiveTerminal();
   stdout.writeln(
     summaryLine(
-      passed: results.length - failed - skipped,
+      passed: results.length - failed - flaky - skipped,
       failed: failed,
       skipped: skipped,
-      orderDependent: results.values.where((r) => r.isolationDependent).length,
+      flaky: flaky,
       took: total.elapsed,
       workers: options.workers,
       color: isInteractive,
@@ -155,7 +156,7 @@ Future<int> _runOnce(_Options options) async {
     stdout.writeln('  ${'sum of test time'.padRight(18)} ${testMs}ms');
     stdout.writeln('  ${'total'.padRight(18)} ${total.elapsedMilliseconds}ms');
   }
-  return failed == 0 ? 0 : 1;
+  return failed + flaky == 0 ? 0 : 1;
 }
 
 /// Keeps compiler and workers alive and hot reloads source changes.
@@ -212,13 +213,15 @@ Future<({String? filter, bool restart})> _watchSession(
   Future<void> runSelected() async {
     final stopwatch = Stopwatch()..start();
     final results = await pool.runAll(names, filter);
-    final failed = _report(names, results);
+    _report(names, results);
+    final failed = results.values.where((r) => r.outcome == TestOutcome.failed).length;
+    final flaky = results.values.where((r) => r.outcome == TestOutcome.flaky).length;
     final skipped = results.values.where((r) => r.skipped).length;
     final summary = summaryLine(
-      passed: results.length - failed - skipped,
+      passed: results.length - failed - flaky - skipped,
       failed: failed,
       skipped: skipped,
-      orderDependent: results.values.where((r) => r.isolationDependent).length,
+      flaky: flaky,
       took: stopwatch.elapsed,
       workers: options.workers,
       color: isInteractiveTerminal(),
@@ -554,16 +557,23 @@ void _reportCandidates(String testName, StaticStateSnapshot? shared, StaticState
   }
 }
 
-/// Prints failures and returns how many tests failed.
-int _report(List<String> names, Map<int, _Result> results) {
-  final failed = results.entries.where((e) => !e.value.passed).toList();
-  for (final e in failed) {
+/// Prints the output and errors of failed and flaky tests, flaky ones as
+/// they failed in the shared worker.
+void _report(List<String> names, Map<int, _Result> results) {
+  for (final MapEntry(key: index, value: result) in results.entries) {
+    final header = switch (result.outcome) {
+      TestOutcome.failed => '✗ ${names[index]}',
+      TestOutcome.flaky => '⚠ flaky, failed after other tests, passed alone: ${names[index]}',
+      TestOutcome.passed || TestOutcome.skipped => null,
+    };
+    if (header == null) {
+      continue;
+    }
     stdout
-      ..writeln('\n✗ ${names[e.key]}')
-      ..writeln(e.value.output ?? '')
-      ..writeln(e.value.errors.join('\n'));
+      ..writeln('\n$header')
+      ..writeln(result.output ?? '')
+      ..writeln(result.errors.join('\n'));
   }
-  return failed.length;
 }
 
 class _Options {
@@ -1094,6 +1104,9 @@ class _Result {
     if (skipped) {
       return TestOutcome.skipped;
     }
+    if (isolationDependent) {
+      return TestOutcome.flaky;
+    }
     return passed ? TestOutcome.passed : TestOutcome.failed;
   }
 }
@@ -1393,7 +1406,8 @@ class _WorkerPool {
                   );
             }
             if (retry.passed) {
-              results[index] = _Result(retry.ms, const [], null, isolationDependent: true);
+              final shared = results[index]!;
+              results[index] = _Result(shared.ms, shared.errors, shared.output, isolationDependent: true);
               if (failureStates.containsKey(index)) {
                 final state = await _tryCaptureStaticState(fresh);
                 if (state != null) {
@@ -1416,7 +1430,7 @@ class _WorkerPool {
     // earlier test could leave state behind, and it would pass unnoticed.
     final failedNow = {
       for (final e in results.entries)
-        if (!e.value.passed) names[e.key],
+        if (e.value.outcome == TestOutcome.failed) names[e.key],
     };
     _history.failed = {
       ..._history.failed.difference({for (final index in results.keys) names[index]}),
