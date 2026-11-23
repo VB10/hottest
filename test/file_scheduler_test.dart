@@ -80,6 +80,69 @@ void main() {
     expect(scheduler.next(2), isNull);
   });
 
+  test('helps a file far longer than its share before claiming another', () {
+    final scheduler = FileScheduler(
+      {
+        'long_test.dart': [0, 1, 2, 3, 4, 5],
+        'a_test.dart': [6],
+        'b_test.dart': [7],
+      },
+      expectedMs: (index) => index < 6 ? 1000 : 100,
+      workers: 3,
+    );
+    expect(scheduler.next(1), 0);
+    scheduler.finished(0, ms: 1000);
+    // 5s left of long_test.dart, 5.2s left in all, 1.7s each for 3 workers.
+    expect(scheduler.next(2), 5);
+    expect(scheduler.next(3), 4);
+  });
+
+  test('claims a new file when no claimed file is behind', () {
+    final scheduler = FileScheduler(
+      {
+        'a_test.dart': [0, 1],
+        'b_test.dart': [2, 3],
+      },
+      expectedMs: (_) => 100,
+      workers: 2,
+    );
+    expect(scheduler.next(1), 0);
+    scheduler.finished(0, ms: 100);
+    expect(scheduler.next(2), 2);
+  });
+
+  test('shares a file whose first test is just long, by its measured set up', () {
+    FileScheduler schedulerWith(Map<String, int> setUpMs) {
+      final scheduler = FileScheduler(
+        {
+          'a_test.dart': [0, 1, 2, 3, 4],
+        },
+        expectedMs: (index) => index == 0 ? 5000 : 2000,
+        setUpMs: setUpMs,
+      );
+      expect(scheduler.next(1), 0);
+      scheduler.finished(0, ms: 5000);
+      expect(scheduler.next(1), 1);
+      scheduler.finished(1, ms: 200);
+      return scheduler;
+    }
+
+    // Guessed: the first test took 4.8s longer than the other one.
+    expect(schedulerWith(const {}).next(2), isNull);
+    expect(schedulerWith(const {'a_test.dart': 100}).next(2), 4);
+  });
+
+  test('measures the set up of a shared file', () {
+    final scheduler = FileScheduler({
+      'a_test.dart': [0, 1, 2, 3],
+    }, expectedMs: (_) => 1000);
+    expect(scheduler.next(1), 0);
+    scheduler.finished(0, ms: 1000);
+    expect(scheduler.next(2), 3);
+    scheduler.finished(3, ms: 1300);
+    expect(scheduler.setUpMs, {'a_test.dart': 300});
+  });
+
   test('never shares an ordered file', () {
     final scheduler = FileScheduler(
       {

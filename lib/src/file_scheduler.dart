@@ -6,9 +6,11 @@ import 'dart:math';
 /// file's `setUpAll` and lazily created state run once, and tests that rely
 /// on the tests before them in their file see them.
 ///
-/// Once every file is claimed, an idle worker takes tests from the end of
-/// the file with the most time left, unless setting the file up again costs
-/// more than half of that time. Setting up is the file's setUpAll, and state
+/// An idle worker takes tests from the end of the file with the most time
+/// left, unless setting the file up again costs more than half of that time,
+/// once every file is claimed, or earlier when that file would still run
+/// after the others finished: its time left beats an even share of all the
+/// time left. Setting up is the file's setUpAll, and state
 /// its tests create lazily: what its first test takes longer than the
 /// others. A file is only shared after its first test reported that, which
 /// also estimates its other tests when no run before timed them.
@@ -18,18 +20,26 @@ class FileScheduler {
   /// a new one, which counts as long as the file's tests took so far.
   ///
   /// [ordered] files stay on the worker that claimed them, as their tests
-  /// rely on the tests before them.
-  FileScheduler(Map<String, List<int>> testsByFile, {required this._expectedMs, this._ordered = const {}})
-    : _remaining = {
-        for (final MapEntry(:key, :value) in testsByFile.entries) key: [...value],
-      },
-      _unclaimed = testsByFile.keys.toList(),
-      _left = testsByFile.values.fold(0, (sum, tests) => sum + tests.length);
+  /// rely on the tests before them. [workers] is how many share the tests.
+  /// [setUpMs] is what sharing a file cost in earlier runs.
+  FileScheduler(
+    Map<String, List<int>> testsByFile, {
+    required this._expectedMs,
+    this._ordered = const {},
+    this._workers = 1,
+    Map<String, int> setUpMs = const {},
+  }) : setUpMs = {...setUpMs},
+       _remaining = {
+         for (final MapEntry(:key, :value) in testsByFile.entries) key: [...value],
+       },
+       _unclaimed = testsByFile.keys.toList(),
+       _left = testsByFile.values.fold(0, (sum, tests) => sum + tests.length);
 
   final Map<String, List<int>> _remaining;
   final List<String> _unclaimed;
   final int? Function(int index) _expectedMs;
   final Set<String> _ordered;
+  final int _workers;
   int _left;
 
   /// The file each worker claimed.
@@ -43,6 +53,14 @@ class FileScheduler {
 
   /// Tests that were the first of their file in their worker.
   final Set<int> _firsts = {};
+
+  /// [_firsts] that a worker took from a file another worker claimed.
+  final Set<int> _sharedFirsts = {};
+
+  /// What a worker spends on a file before its first test there, measured
+  /// when it shared the file: how much longer that test took than usual.
+  /// From earlier runs, and updated in this one.
+  final Map<String, int> setUpMs;
 
   /// How long the tests of a file took that were not the first in their
   /// worker, as their sum and count.
@@ -77,6 +95,14 @@ class FileScheduler {
     final owned = _owner[worker];
     if (owned != null && _remaining[owned]!.isNotEmpty) {
       return _take(worker, owned, _remaining[owned]!.removeAt(0));
+    }
+    if (_unclaimed.isNotEmpty) {
+      // A file far longer than its share finishes last when it only gets
+      // help after every other file is claimed.
+      final behind = _fileToShare(worker, minGainMs: _evenShareMs());
+      if (behind != null) {
+        return _take(worker, behind, _remaining[behind]!.removeLast());
+      }
     }
     while (_unclaimed.isNotEmpty) {
       final file = _unclaimed.removeAt(0);
@@ -130,6 +156,7 @@ class FileScheduler {
       }
       _remaining[file]!.insert(0, index);
       _firsts.remove(index);
+      _sharedFirsts.remove(index);
       _left++;
     }
     _notify();
@@ -141,6 +168,12 @@ class FileScheduler {
     final file = _fileOf[index];
     if (file == null) {
       return _notify();
+    }
+    if (_sharedFirsts.contains(index)) {
+      final usual = _expectedMs(index);
+      if (usual != null) {
+        setUpMs[file] = max(0, ms - usual);
+      }
     }
     if (_firsts.contains(index)) {
       final before = _first[file];
@@ -159,6 +192,9 @@ class FileScheduler {
     _fileOf[index] = file;
     if ((_setUp[worker] ??= {}).add(file)) {
       _firsts.add(index);
+      if (_owner[worker] != file) {
+        _sharedFirsts.add(index);
+      }
     }
     if (isDrained) {
       _notify();
@@ -167,9 +203,9 @@ class FileScheduler {
     return index;
   }
 
-  String? _fileToShare(int worker) {
+  String? _fileToShare(int worker, {int minGainMs = 0}) {
     String? best;
-    var bestGain = 0;
+    var bestGain = minGainMs;
     for (final MapEntry(key: file, value: tests) in _remaining.entries) {
       if (tests.length < 2 || _ordered.contains(file)) {
         continue;
@@ -194,6 +230,17 @@ class FileScheduler {
     return best;
   }
 
+  /// The time left of all tests, known so far, split evenly on the workers.
+  int _evenShareMs() {
+    var sum = 0;
+    for (final MapEntry(key: file, value: tests) in _remaining.entries) {
+      for (final index in tests) {
+        sum += _estimateMs(file, index) ?? 0;
+      }
+    }
+    return sum ~/ _workers;
+  }
+
   /// How long a test of [file] takes, null when nothing says so yet.
   int? _estimateMs(String file, int index) {
     final ran = _ran[file];
@@ -208,6 +255,10 @@ class FileScheduler {
   /// before its first test finished.
   int? _setUpMsOf(String file) {
     final first = _first[file];
+    final measured = setUpMs[file];
+    if (measured != null) {
+      return max(first?.setUpAllMs ?? 0, measured);
+    }
     if (first == null) {
       return null;
     }

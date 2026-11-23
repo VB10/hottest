@@ -1645,6 +1645,9 @@ class _History {
     if (_failedFile.existsSync()) {
       failed = (jsonDecode(_failedFile.readAsStringSync()) as List).cast<String>().toSet();
     }
+    if (_setUpFile.existsSync()) {
+      setUpMs = (jsonDecode(_setUpFile.readAsStringSync()) as Map).cast<String, int>();
+    }
     if (_orderedFile.existsSync()) {
       final all = (jsonDecode(_orderedFile.readAsStringSync()) as Map).cast<String, Map<String, dynamic>>();
       // A changed file may no longer rely on its order, it runs in parallel
@@ -1663,6 +1666,10 @@ class _History {
   Set<String> failed = {};
   static File get _failedFile => File('$_outDir/failed.json');
 
+  /// What sharing a file with another worker cost, by file.
+  Map<String, int> setUpMs = {};
+  static File get _setUpFile => File('$_outDir/set_up.json');
+
   /// Files whose tests rely on the tests before them, so they run in one
   /// worker in order, with the test that showed it and the one it relies on.
   Map<String, Map<String, dynamic>> ordered = {};
@@ -1676,6 +1683,7 @@ class _History {
     _timingsFile.writeAsStringSync(jsonEncode(timings));
     _failedFile.writeAsStringSync(jsonEncode(failed.toList()..sort()));
     _orderedFile.writeAsStringSync(jsonEncode(ordered));
+    _setUpFile.writeAsStringSync(jsonEncode(setUpMs));
   }
 }
 
@@ -1995,6 +2003,8 @@ class _WorkerPool {
       {for (final file in files) file: byFile[file]!},
       expectedMs: expectedMs,
       ordered: _history.ordered.keys.toSet(),
+      workers: slots,
+      setUpMs: _history.setUpMs,
     );
     for (final MapEntry(key: file, value: entry) in _history.ordered.entries) {
       if (byFile.containsKey(file)) {
@@ -2209,6 +2219,7 @@ class _WorkerPool {
         }
       }
     }
+    _history.setUpMs = scheduler.setUpMs;
     _remember(names, results);
     return results;
   }
