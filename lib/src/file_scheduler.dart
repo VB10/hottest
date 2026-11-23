@@ -16,7 +16,10 @@ class FileScheduler {
   /// [testsByFile] in the order to claim the files, each in the order to
   /// run its tests. [expectedMs] is how long a test took last time, null for
   /// a new one, which counts as long as the file's tests took so far.
-  FileScheduler(Map<String, List<int>> testsByFile, {required this._expectedMs})
+  ///
+  /// [ordered] files stay on the worker that claimed them, as their tests
+  /// rely on the tests before them.
+  FileScheduler(Map<String, List<int>> testsByFile, {required this._expectedMs, this._ordered = const {}})
     : _remaining = {
         for (final MapEntry(:key, :value) in testsByFile.entries) key: [...value],
       },
@@ -26,6 +29,7 @@ class FileScheduler {
   final Map<String, List<int>> _remaining;
   final List<String> _unclaimed;
   final int? Function(int index) _expectedMs;
+  final Set<String> _ordered;
   int _left;
 
   /// The file each worker claimed.
@@ -167,7 +171,7 @@ class FileScheduler {
     String? best;
     var bestGain = 0;
     for (final MapEntry(key: file, value: tests) in _remaining.entries) {
-      if (tests.length < 2) {
+      if (tests.length < 2 || _ordered.contains(file)) {
         continue;
       }
       final setUpMs = _setUpMsOf(file);

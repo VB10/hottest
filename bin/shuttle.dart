@@ -122,7 +122,9 @@ Future<int?> _relaunchOnNewerDart(_Sdk sdk, List<String> args) async {
   // A snapshot runs from the cache, the launcher says where the sources are.
   final shuttleRoot = Platform.environment['SHUTTLE_ROOT'] ?? File.fromUri(Platform.script).parent.parent.path;
   final home = Platform.environment['HOME'] ?? Directory.systemTemp.path;
-  final cache = Directory('$home/.cache/shuttle/dart-$version')..createSync(recursive: true);
+  // One per checkout of shuttle, each resolves its own sources.
+  final checkout = shuttleRoot.hashCode.toRadixString(16);
+  final cache = Directory('$home/.cache/shuttle/dart-$version-$checkout')..createSync(recursive: true);
   final packages = File('${cache.path}/.dart_tool/package_config.json');
   final pubspec = File('$shuttleRoot/pubspec.yaml');
   final resolved = packages.existsSync() && packages.lastModifiedSync().isAfter(pubspec.lastModifiedSync());
@@ -739,6 +741,21 @@ void _reportCandidates(String testName, _Result failure, StaticStateSnapshot? sh
 
 /// Prints the output and errors of failed and flaky tests, flaky ones as
 /// they failed in the shared worker.
+/// Says that [file] runs in one worker because [test] relies on [reliesOn],
+/// or on several tests before it when that is null.
+void _reportOrdered(String file, String test, String? reliesOn, {required bool isNew}) {
+  final cause = reliesOn == null ? 'the tests before it' : '"$reliesOn"';
+  if (!isNew) {
+    stdout.writeln('\n↪ test/$file runs in one worker in order, "$test" relies on $cause. Fix it for parallel speed.');
+    return;
+  }
+  stdout
+    ..writeln('\n↪ relies on earlier tests: test/$file "$test"')
+    ..writeln('  It fails without $cause and passes after, as dart test and flutter test always run them first.')
+    ..writeln('  The file now runs in one worker in order, until it changes, which costs the parallel speedup.')
+    ..writeln('  Let each test set up what it needs, in setUp or in the test, to run its tests in parallel again.');
+}
+
 void _report(List<String> names, Map<int, _Result> results) {
   for (final MapEntry(key: index, value: result) in results.entries) {
     final header = switch (result.outcome) {
@@ -1546,6 +1563,7 @@ class _Result {
     this.isolationDependent = false,
     this.skipped = false,
     this.setUpAllMs = 0,
+    this.reliesOnEarlierTests = false,
   });
 
   final int ms;
@@ -1559,17 +1577,30 @@ class _Result {
   /// Failed in a shared worker, passed alone in a fresh one.
   final bool isolationDependent;
 
+  /// Failed without the tests its file declares before it, passed after
+  /// them, which `dart test` and `flutter test` always run first.
+  final bool reliesOnEarlierTests;
+
   bool get passed => errors.isEmpty;
 
   TestOutcome get outcome {
     if (skipped) {
       return TestOutcome.skipped;
     }
+    if (reliesOnEarlierTests) {
+      return TestOutcome.passed;
+    }
     if (isolationDependent) {
       return TestOutcome.flaky;
     }
     return passed ? TestOutcome.passed : TestOutcome.failed;
   }
+}
+
+/// The content of test file [file], relative to test/, as a short hash.
+String? _hashOfTestFile(String file) {
+  final source = File('test/$file');
+  return source.existsSync() ? source.readAsStringSync().hashCode.toRadixString(16) : null;
 }
 
 /// Timings and failures of earlier runs, which order the queue.
@@ -1581,6 +1612,15 @@ class _History {
     if (_failedFile.existsSync()) {
       failed = (jsonDecode(_failedFile.readAsStringSync()) as List).cast<String>().toSet();
     }
+    if (_orderedFile.existsSync()) {
+      final all = (jsonDecode(_orderedFile.readAsStringSync()) as Map).cast<String, Map<String, dynamic>>();
+      // A changed file may no longer rely on its order, it runs in parallel
+      // again and shows whether it does.
+      ordered = {
+        for (final MapEntry(key: file, value: entry) in all.entries)
+          if (entry['hash'] == _hashOfTestFile(file)) file: entry,
+      };
+    }
   }
 
   Map<String, int> timings = {};
@@ -1590,9 +1630,19 @@ class _History {
   Set<String> failed = {};
   static File get _failedFile => File('$_outDir/failed.json');
 
+  /// Files whose tests rely on the tests before them, so they run in one
+  /// worker in order, with the test that showed it and the one it relies on.
+  Map<String, Map<String, dynamic>> ordered = {};
+  static File get _orderedFile => File('$_outDir/ordered.json');
+
+  void markOrdered(String file, {required String test, required String? reliesOn}) {
+    ordered[file] = {'hash': _hashOfTestFile(file), 'test': test, 'reliesOn': reliesOn};
+  }
+
   void save() {
     _timingsFile.writeAsStringSync(jsonEncode(timings));
     _failedFile.writeAsStringSync(jsonEncode(failed.toList()..sort()));
+    _orderedFile.writeAsStringSync(jsonEncode(ordered));
   }
 }
 
@@ -1879,7 +1929,16 @@ class _WorkerPool {
     // The state of the worker right after a test failed in it, to compare
     // with a fresh worker in which the test passes.
     final failureStates = <int, StaticStateSnapshot>{};
-    final scheduler = FileScheduler({for (final file in files) file: byFile[file]!}, expectedMs: expectedMs);
+    final scheduler = FileScheduler(
+      {for (final file in files) file: byFile[file]!},
+      expectedMs: expectedMs,
+      ordered: _history.ordered.keys.toSet(),
+    );
+    for (final MapEntry(key: file, value: entry) in _history.ordered.entries) {
+      if (byFile.containsKey(file)) {
+        reports.add(() => _reportOrdered(file, entry['test'] as String, entry['reliesOn'] as String?, isNew: false));
+      }
+    }
     final drives = <Future<void>>[];
     late Future<void> Function(int slot) drive;
     // Each worker starts one more worker on its first and second test, so
@@ -1997,7 +2056,13 @@ class _WorkerPool {
       }
       // Runs [tests] in a fresh worker and marks the failed ones that pass
       // in it. Returns the failed ones that did not pass.
-      Future<Set<int>> replay(String file, Iterable<int> tests, Set<int> failedInFile, String label) async {
+      Future<Set<int>> replay(
+        String file,
+        Iterable<int> tests,
+        Set<int> failedInFile,
+        String label, {
+        bool inOrder = false,
+      }) async {
         final fresh = await _spawn();
         await fresh.ready;
         progress.started(fresh.id, file, label);
@@ -2022,7 +2087,11 @@ class _WorkerPool {
           }
           stillFailing.remove(i);
           final shared = results[i]!;
-          results[i] = _Result(shared.ms, shared.errors, shared.output, isolationDependent: true);
+          if (inOrder) {
+            results[i] = _Result(shared.ms, const [], shared.output, reliesOnEarlierTests: true);
+          } else {
+            results[i] = _Result(shared.ms, shared.errors, shared.output, isolationDependent: true);
+          }
           if (failureStates.containsKey(i)) {
             final state = await _tryCaptureStaticState(fresh);
             if (state != null) {
@@ -2052,7 +2121,30 @@ class _WorkerPool {
               for (var i = 0; i <= last; i++)
                 if (_split(names[i]).$1 == file) i,
             ];
-            await replay(file, upToLast, stillFailing, 'replay in a fresh worker');
+            final failingInOrder = await replay(
+              file,
+              upToLast,
+              stillFailing,
+              'replay in a fresh worker',
+              inOrder: true,
+            );
+            final reliant = stillFailing.difference(failingInOrder).toList()..sort();
+            if (reliant.isEmpty) {
+              return;
+            }
+            // dart test runs the file in order, so it passes there too. The
+            // file stays on one worker from now on, and its author learns
+            // which test to make independent to run it in parallel again.
+            final test = reliant.first;
+            final earlier = [
+              for (final i in upToLast)
+                if (i < test) i,
+            ];
+            final reliesOn = await _findReliedOn(file, test, earlier);
+            final name = _split(names[test]).$2;
+            final reliedOnName = reliesOn == null ? null : _split(names[reliesOn]).$2;
+            _history.markOrdered(file, test: name, reliesOn: reliedOnName);
+            reports.add(() => _reportOrdered(file, name, reliedOnName, isNew: true));
           }(),
       ]);
       for (final e in results.entries) {
@@ -2063,6 +2155,44 @@ class _WorkerPool {
     }
     _remember(names, results);
     return results;
+  }
+
+  /// The test of [earlier] that [test] relies on: it passes in a fresh worker
+  /// right after it. Null when it relies on several of them, or on none
+  /// alone. Halves [earlier] in fresh workers, so it takes a few.
+  Future<int?> _findReliedOn(String file, int test, List<int> earlier) async {
+    Future<bool> passesAfter(List<int> before) async {
+      final fresh = await _spawn();
+      try {
+        await fresh.ready;
+        for (final i in before) {
+          await fresh.run(i).timeout(_hardTimeout);
+        }
+        return (await fresh.run(test).timeout(_hardTimeout)).passed;
+      } on Object {
+        return false;
+      } finally {
+        await (fresh.isIdle ? fresh.exit() : Future.sync(fresh.kill));
+      }
+    }
+
+    var candidates = earlier;
+    while (candidates.length > 1) {
+      final half = candidates.length ~/ 2;
+      final first = candidates.sublist(0, half);
+      final second = candidates.sublist(half);
+      if (await passesAfter(first)) {
+        candidates = first;
+      } else if (await passesAfter(second)) {
+        candidates = second;
+      } else {
+        return null;
+      }
+    }
+    if (candidates.isEmpty) {
+      return null;
+    }
+    return await passesAfter(candidates) ? candidates.single : null;
   }
 
   /// Runs every test file in a worker of its own that only declares that
