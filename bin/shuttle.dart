@@ -57,7 +57,8 @@ const _protocolPrefix = '\u0001SHUTTLE ';
 const _outDir = 'build/shuttle';
 const _hardTimeout = Duration(seconds: 90);
 
-/// More failures than this are not order-dependent tests but a broken build.
+/// Failures in more files than this are not state of earlier tests but a
+/// broken build. Each file replays in one fresh worker.
 const _maxReplays = 20;
 const _ignoreFile = 'test/static_state_ignore.txt';
 
@@ -1879,6 +1880,26 @@ class _WorkerPool {
   Future<_Worker> _spawn({bool locate = false}) =>
       _Worker.start(_nextId++, _sdk, _dill, _options, files, locate: locate);
 
+  /// A fresh worker that declares only [file], like the isolate `dart test`
+  /// runs it in, as declaring other files can change state too, and runs
+  /// tests by their index in [names].
+  Future<({_Worker worker, Future<_Result> Function(int index) run})> _spawnFor(String file, List<String> names) async {
+    final worker = await _Worker.start(_nextId++, _sdk, _dill, _options, {file});
+    final ready = await worker.ready;
+    final local = {for (final (i, test) in ready.tests.indexed) test.name: i};
+    Future<_Result> run(int index) async {
+      final at = local[names[index]];
+      if (at == null) {
+        return _Result(0, ['not declared when its file ran alone'], null);
+      }
+      return worker
+          .run(at)
+          .timeout(_hardTimeout, onTimeout: () => _Result(_hardTimeout.inMilliseconds, ['hard timeout'], worker.log));
+    }
+
+    return (worker: worker, run: run);
+  }
+
   Future<Map<int, _Result>> runAll(
     List<String> names,
     String? filter,
@@ -2054,11 +2075,11 @@ class _WorkerPool {
         if (!e.value.passed) e.key,
     ];
     final freshStates = <int, StaticStateSnapshot>{};
-    if (failed.isNotEmpty && failed.length <= _maxReplays) {
-      final failedByFile = <String, Set<int>>{};
-      for (final index in failed) {
-        (failedByFile[_split(names[index]).$1] ??= {}).add(index);
-      }
+    final failedByFile = <String, Set<int>>{};
+    for (final index in failed) {
+      (failedByFile[_split(names[index]).$1] ??= {}).add(index);
+    }
+    if (failedByFile.isNotEmpty && failedByFile.length <= _maxReplays) {
       // Runs [tests] in a fresh worker and marks the failed ones that pass
       // in it. Returns the failed ones that did not pass.
       Future<Set<int>> replay(
@@ -2068,17 +2089,11 @@ class _WorkerPool {
         String label, {
         bool inOrder = false,
       }) async {
-        final fresh = await _spawn();
-        await fresh.ready;
+        final (worker: fresh, :run) = await _spawnFor(file, names);
         progress.started(fresh.id, file, label);
         final stillFailing = {...failedInFile};
         for (final i in tests) {
-          final retry = await fresh
-              .run(i)
-              .timeout(
-                _hardTimeout,
-                onTimeout: () => _Result(_hardTimeout.inMilliseconds, ['hard timeout'], fresh.log),
-              );
+          final retry = await run(i);
           if (!fresh.isIdle) {
             break;
           }
@@ -2145,7 +2160,7 @@ class _WorkerPool {
               for (final i in upToLast)
                 if (i < test) i,
             ];
-            final reliesOn = await _findReliedOn(file, test, earlier);
+            final reliesOn = await _findReliedOn(file, names, test, earlier);
             final name = _split(names[test]).$2;
             final reliedOnName = reliesOn == null ? null : _split(names[reliesOn]).$2;
             _history.markOrdered(file, test: name, reliesOn: reliedOnName);
@@ -2165,15 +2180,14 @@ class _WorkerPool {
   /// The test of [earlier] that [test] relies on: it passes in a fresh worker
   /// right after it. Null when it relies on several of them, or on none
   /// alone. Halves [earlier] in fresh workers, so it takes a few.
-  Future<int?> _findReliedOn(String file, int test, List<int> earlier) async {
+  Future<int?> _findReliedOn(String file, List<String> names, int test, List<int> earlier) async {
     Future<bool> passesAfter(List<int> before) async {
-      final fresh = await _spawn();
+      final (worker: fresh, :run) = await _spawnFor(file, names);
       try {
-        await fresh.ready;
         for (final i in before) {
-          await fresh.run(i).timeout(_hardTimeout);
+          await run(i);
         }
-        return (await fresh.run(test).timeout(_hardTimeout)).passed;
+        return (await run(test)).passed;
       } on Object {
         return false;
       } finally {
