@@ -283,7 +283,7 @@ class _PackageConfig {
         () {
           // A root URI without a trailing slash would lose its last segment
           // when resolving the library path against it.
-          final root = file.uri.resolve(_withSlash(package['rootUri'] as String));
+          final root = file.absolute.uri.resolve(_withSlash(package['rootUri'] as String));
           final lib = root.resolve(package['packageUri'] as String? ?? 'lib/');
           return (
             name: package['name'] as String,
