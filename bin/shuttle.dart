@@ -30,7 +30,8 @@
 //          [--total-shards=N --shard-index=I] [--test-randomize-ordering-seed=random|N]
 //          [--file-reporter=json:path] [--file-reporter=junit:path]
 //          [--coverage] [--coverage-path=coverage/lcov.info] [--isolate-files]
-//          [--sdk=<Flutter or Dart SDK, flutter or dart executable, or command>]
+//          [--flutter-sdk=<folder> | --flutter-binary=<path> | --flutter-command=<"puro flutter">
+//           | --dart-sdk=<folder> | --dart-binary=<path> | --dart-command=<"puro dart">]
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi' show Abi;
@@ -146,6 +147,42 @@ dependencies:
   );
   return process.exitCode;
 }
+
+/// The Flutter root that `flutter --version --machine` reports.
+String _flutterRootOfCommand(String argument, List<String> command) {
+  final root = _Sdk._flutterRootOf(_runSdk(argument, command, ['--version', '--machine']));
+  if (root == null) {
+    throw _UsageException('$argument printed no flutterRoot for --version --machine');
+  }
+  return root;
+}
+
+/// The Dart SDK of the VM that [command] runs a script on.
+String _dartSdkOfCommand(String argument, List<String> command) {
+  final probe = File('$_outDir/sdk_probe.dart')
+    ..parent.createSync(recursive: true)
+    ..writeAsStringSync("import 'dart:io';\n\nvoid main() => stdout.write(Platform.resolvedExecutable);\n");
+  return File(_runSdk(argument, command, [probe.path])).parent.parent.path;
+}
+
+/// The stdout of [command] with [args], or a usage error.
+String _runSdk(String argument, List<String> command, List<String> args) {
+  final ProcessResult result;
+  try {
+    result = Process.runSync(command.first, [...command.skip(1), ...args]);
+  } on ProcessException catch (error) {
+    throw _UsageException('$argument can not be run: ${error.message}');
+  }
+  if (result.exitCode != 0) {
+    throw _UsageException('$argument failed:\n${result.stderr}');
+  }
+  return result.stdout as String;
+}
+
+const _sdkFlags = ['flutter-sdk', 'flutter-binary', 'flutter-command', 'dart-sdk', 'dart-binary', 'dart-command'];
+
+/// Which of [_sdkFlags], and its value.
+typedef _SdkRequest = ({String flag, String value});
 
 /// A wrong argument, reported to the caller without a stack trace.
 class _UsageException implements Exception {
@@ -750,7 +787,16 @@ class _Options {
       coveragePath: value('coverage-path') ?? (args.contains('--coverage') ? 'coverage/lcov.info' : null),
       // Hot reload needs warm workers that outlive a file.
       isolateFiles: args.contains('--isolate-files') && !watch,
-      sdk: value('sdk'),
+      sdk: () {
+        final requested = [
+          for (final flag in _sdkFlags)
+            if (value(flag) != null) (flag: flag, value: value(flag)!),
+        ];
+        if (requested.length > 1) {
+          throw _UsageException('Pass only one of ${_sdkFlags.map((it) => '--$it').join(', ')}');
+        }
+        return requested.firstOrNull;
+      }(),
       excludes: {...?value('exclude')?.split(',')},
       paths: () {
         for (final arg in args) {
@@ -807,7 +853,7 @@ class _Options {
   /// The SDK to run with instead of the one the project's packages were
   /// resolved with: a Flutter or Dart SDK directory, a `flutter` or `dart`
   /// executable, or a command like `puro flutter`.
-  final String? sdk;
+  final _SdkRequest? sdk;
 
   String get dillSuffix => asserts ? '' : '_noasserts';
 }
@@ -825,7 +871,7 @@ class _Sdk {
   /// SDK. A Dart package runs on the SDK that runs shuttle.
   ///
   /// [requested] overrides it, see [_Options.sdk].
-  factory _Sdk.locate(String? requested) {
+  factory _Sdk.locate(_SdkRequest? requested) {
     final file = File(_packageConfigPath);
     if (!file.existsSync()) {
       throw StateError('No .dart_tool/package_config.json here or above, run pub get in the project first.');
@@ -836,7 +882,7 @@ class _Sdk {
     if (requested != null) {
       final sdk = _Sdk._resolve(requested);
       if (isFlutterProject && !sdk.isFlutter) {
-        throw _UsageException('--sdk=$requested is a Dart SDK, the project needs Flutter');
+        throw _UsageException('--${requested.flag}=${requested.value} is a Dart SDK, the project needs Flutter');
       }
       if (!isFlutterProject) {
         return _Sdk.dart(sdk.dartSdk);
@@ -848,7 +894,7 @@ class _Sdk {
         final resolvedRoot = Directory(Uri.parse(resolvedWith).toFilePath()).resolveSymbolicLinksSync();
         if (resolvedRoot != Directory(sdk.flutterRoot!).resolveSymbolicLinksSync()) {
           throw _UsageException(
-            '--sdk=$requested is the Flutter SDK at ${sdk.flutterRoot}, '
+            '--${requested.flag}=${requested.value} is the Flutter SDK at ${sdk.flutterRoot}, '
             'but pub get ran with $resolvedRoot. Run pub get with that SDK first.',
           );
         }
@@ -871,16 +917,6 @@ class _Sdk {
 
   /// The SDK [requested] names: a Flutter or Dart SDK directory, a
   /// `flutter` or `dart` executable, or a command like `puro flutter`.
-  static String? _onPath(String name) {
-    for (final directory in (Platform.environment['PATH'] ?? '').split(':')) {
-      final candidate = File('$directory/$name');
-      if (directory.isNotEmpty && candidate.existsSync()) {
-        return candidate.path;
-      }
-    }
-    return null;
-  }
-
   static String? _flutterRootOf(String versionOutput) {
     final Object? machine;
     try {
@@ -894,72 +930,23 @@ class _Sdk {
     return machine['flutterRoot'] as String?;
   }
 
-  /// Reads [requested] like a shell does: with a `/` it is a path, a bare
-  /// word is a command on PATH. A bare word that also names a file or folder
-  /// here, like `flutter` or `.flutter`, is refused as ambiguous.
-  factory _Sdk._resolve(String requested) {
-    final words = requested.split(' ').where((it) => it.isNotEmpty).toList();
-    final exists = FileSystemEntity.typeSync(requested) != FileSystemEntityType.notFound;
-    final onPath = words.first.contains('/') ? null : _onPath(words.first);
-    if (exists && onPath != null) {
-      throw _UsageException(
-        '--sdk=$requested is both ./$requested here and $onPath on PATH. '
-        'Write ./$requested for the one here, or $onPath for the command.',
-      );
+  factory _Sdk._resolve(_SdkRequest requested) {
+    final argument = '--${requested.flag}=${requested.value}';
+    switch (requested.flag) {
+      case 'flutter-sdk':
+        return _Sdk.flutter(_withoutSlash(Directory(requested.value).absolute.path));
+      case 'dart-sdk':
+        return _Sdk.dart(_withoutSlash(Directory(requested.value).absolute.path));
+      case 'flutter-binary':
+        return _Sdk.flutter(_flutterRootOfCommand(argument, [requested.value]));
+      case 'flutter-command':
+        return _Sdk.flutter(_flutterRootOfCommand(argument, requested.value.split(' ')));
+      case 'dart-binary':
+        return _Sdk.dart(_dartSdkOfCommand(argument, [requested.value]));
+      case 'dart-command':
+        return _Sdk.dart(_dartSdkOfCommand(argument, requested.value.split(' ')));
     }
-    if (!exists && onPath == null && !File(words.first).existsSync()) {
-      throw _UsageException('--sdk=$requested is no folder, file or command on PATH');
-    }
-    final directory = Directory(requested);
-    if (directory.existsSync()) {
-      if (File('${directory.path}/bin/flutter').existsSync()) {
-        return _Sdk.flutter(_withoutSlash(directory.absolute.path));
-      }
-      if (Directory('${directory.path}/lib/_internal').existsSync()) {
-        return _Sdk.dart(_withoutSlash(directory.absolute.path));
-      }
-      throw _UsageException('--sdk=$requested is neither a Flutter nor a Dart SDK');
-    }
-    // bin/flutter and bin/dart of a Flutter SDK. Its dart can be a link out
-    // of the SDK, as with puro, so the probe below would miss the root.
-    final binary = File(exists ? requested : onPath ?? words.first);
-    if (words.length == 1) {
-      if (File('${binary.parent.path}/flutter').existsSync()) {
-        return _Sdk.flutter(binary.absolute.parent.parent.path);
-      }
-    }
-    final command = exists ? [requested] : words;
-    // flutter reports its root, behind any wrapper like puro. dart prints
-    // its version as text.
-    final ProcessResult version;
-    try {
-      version = Process.runSync(command.first, [...command.skip(1), '--version', '--machine']);
-    } on ProcessException catch (error) {
-      throw _UsageException('--sdk=$requested can not be run: ${error.message}');
-    }
-    if (version.exitCode == 0) {
-      final root = _flutterRootOf(version.stdout as String);
-      if (root != null) {
-        return _Sdk.flutter(root);
-      }
-    }
-    // dart runs a script that prints the VM it runs on, the SDK is above.
-    final probe = File('$_outDir/sdk_probe.dart')
-      ..parent.createSync(recursive: true)
-      ..writeAsStringSync("import 'dart:io';\n\nvoid main() => stdout.write(Platform.resolvedExecutable);\n");
-    final run = Process.runSync(command.first, [...command.skip(1), probe.path]);
-    if (run.exitCode != 0) {
-      throw _UsageException('--sdk=$requested runs neither flutter nor dart:\n${run.stderr}');
-    }
-    final dartSdk = File(run.stdout as String).parent.parent.path;
-    // The Dart SDK inside a Flutter SDK, at bin/cache/dart-sdk.
-    if (dartSdk.endsWith('/bin/cache/dart-sdk')) {
-      final flutterRoot = Directory(dartSdk).parent.parent.parent;
-      if (File('${flutterRoot.path}/bin/flutter').existsSync()) {
-        return _Sdk.flutter(flutterRoot.path);
-      }
-    }
-    return _Sdk.dart(dartSdk);
+    throw StateError('Unknown SDK flag ${requested.flag}');
   }
 
   /// Null for a Dart package.

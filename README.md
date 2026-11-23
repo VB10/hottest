@@ -35,13 +35,19 @@ dart path/to/shuttle/bin/shuttle.dart --check-static-state             # audit s
 dart path/to/shuttle/bin/shuttle.dart --exclude=test/a_test.dart       # leave out files
 dart path/to/shuttle/bin/shuttle.dart test/widgets test/a_test.dart     # only these files and directories
 dart path/to/shuttle/bin/shuttle.dart --isolate-files                  # a fresh worker per file
-dart path/to/shuttle/bin/shuttle.dart --sdk="puro flutter"             # another SDK
+dart path/to/shuttle/bin/shuttle.dart --flutter-command="puro flutter" # another SDK
 ```
 
 It finds the project's packages in `.dart_tool/package_config.json` here or in a parent folder, so packages of a pub workspace work too.
 
 Flutter tests run with the Flutter SDK that pub get ran with, Dart tests with the Dart SDK that runs shuttle.
-`--sdk` picks another one: a Flutter or Dart SDK folder, a `flutter` or `dart` binary, or a command like `puro flutter`.
+Pick another one with one of these flags:
+
+- `--flutter-sdk=<folder>` or `--dart-sdk=<folder>`, the SDK itself.
+- `--flutter-binary=<path>` or `--dart-binary=<path>`, an executable that behaves like `flutter` or `dart`.
+- `--flutter-command=<command>` or `--dart-command=<command>`, split at spaces, like `puro flutter`.
+
+shuttle asks a `flutter` for its root with `--version --machine`, and a `dart` by running a script that prints where its VM lives.
 It refuses a Flutter SDK other than the one pub get ran with, since the packages would not compile with it.
 When that SDK's Dart is newer than the one running shuttle, shuttle runs again on it, so its analyzer knows the project's language.
 The packages for each Dart version are resolved once into `~/.cache/shuttle`.
