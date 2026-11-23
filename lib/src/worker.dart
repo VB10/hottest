@@ -55,13 +55,15 @@ final Set<String>? _ownFiles = Platform.environment['SHUTTLE_FILES']?.split('\n'
 /// installed. Their tests run in other workers.
 final Set<String> _otherBinding = {};
 
+/// Whether this worker declares the test file at [path].
+bool ownsFile(String path) => _ownFiles?.contains(path) ?? true;
+
 /// Declares the tests of the test file at [path] in a group named after it.
 ///
 /// A worker has one test binding, the first file that installs one decides.
 /// A file that installs another one is left out and reported to the runner.
 void declareFile(String path, void Function() declare) {
-  final ownFiles = _ownFiles;
-  if (ownFiles != null && !ownFiles.contains(path)) {
+  if (!ownsFile(path)) {
     return;
   }
   Declarer.current!.group(path, () {
@@ -95,10 +97,16 @@ Future<void> _runWorker(
       for (final entry in group.entries) {
         if (entry is Group) {
           collect(entry, groups);
-        } else if (entry is Test && !_otherBinding.contains(groups.elementAtOrNull(1)?.name)) {
-          // groups[1] is the group of the file, see declareFile.
-          tests.add((test: entry, groups: groups));
+          continue;
         }
+        if (entry is! Test) {
+          continue;
+        }
+        // groups[1] is the group of the file, see declareFile.
+        if (_otherBinding.contains(groups.elementAtOrNull(1)?.name)) {
+          continue;
+        }
+        tests.add((test: entry, groups: groups));
       }
     }
 
