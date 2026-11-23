@@ -725,9 +725,16 @@ void _reportCandidates(String testName, _Result failure, StaticStateSnapshot? sh
         .where((it) => !ignored.any(_nameOf(it.field).startsWith))
         .toList();
     final own = differences.where((it) => _isOwn(it.field)).toList();
-    final dependencies = differences.where((it) => !_isOwn(it.field)).toList();
+    // A field that changed holds state, one that got its first value
+    // mostly holds a constant, so the changed ones show first.
+    final dependencies = differences.where((it) => !_isOwn(it.field)).toList()
+      ..sort(
+        (a, b) => (a.kind == StaticChangeKind.initialized ? 1 : 0) - (b.kind == StaticChangeKind.initialized ? 1 : 0),
+      );
     if (differences.isEmpty) {
-      stdout.writeln('  No static field differs between the two workers: it is timing, or state deeper in an object graph.');
+      stdout.writeln(
+        '  No static field differs between the two workers: it is timing, or state deeper in an object graph.',
+      );
     } else {
       stdout.writeln(
         '  A hint for state: static fields that differ in the worker it failed in, compared to the fresh one:',
