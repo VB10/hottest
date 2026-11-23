@@ -1213,11 +1213,16 @@ Future<bool> _ensureTestAssets(_Sdk sdk) async {
   if (isUpToDate) {
     return false;
   }
-  final probe = File('$_outDir/assets_probe_test.dart');
-  _writeIfChanged(probe, "import 'package:flutter_test/flutter_test.dart';\n\nvoid main() => test('assets', () {});\n");
-  final result = await Process.run(sdk.flutter, ['test', '--no-pub', probe.path]);
-  if (result.exitCode != 0) {
-    throw ProcessException(sdk.flutter, ['test', probe.path], '${result.stdout}\n${result.stderr}', result.exitCode);
+  // flutter test builds the bundle and the native assets before it loads the
+  // test files, so a missing one skips the compile and the tester, and fails
+  // only after the bundle is written.
+  const missing = '$_outDir/bundle_assets_only_test.dart';
+  final result = await Process.run(sdk.flutter, ['test', '--no-pub', missing]);
+  // flutter leaves a bundle that is up to date untouched.
+  final bundled = File('$_testAssets/AssetManifest.bin').existsSync();
+  final output = '${result.stdout}\n${result.stderr}';
+  if (!bundled || !output.contains('Does not exist')) {
+    throw ProcessException(sdk.flutter, ['test', '--no-pub', missing], output, result.exitCode);
   }
   fingerprintFile.writeAsStringSync(_assetFingerprint());
   return true;
@@ -1661,9 +1666,11 @@ class _WorkerPool {
       return;
     }
     final added = await Future.wait([for (var i = _workers.length; i < count; i++) _spawn()]);
-    await Future.wait(added.map((w) => w.ready));
     _workers.addAll(added);
+    // Tests start on the first worker, the others join once they are ready.
+    // A small suite is done before they are.
     if (_options.checkStaticState) {
+      await Future.wait(added.map((w) => w.ready));
       final index = await _staticFields(_workers.first);
       final snapshots = await Future.wait(_workers.map((w) => w.captureStaticState(index)));
       _baselines.addAll({for (var i = 0; i < _workers.length; i++) _workers[i]: snapshots[i]});
@@ -1708,8 +1715,24 @@ class _WorkerPool {
     // with a fresh worker in which the test passes.
     final failureStates = <int, StaticStateSnapshot>{};
     var next = 0;
+    final drained = Completer<void>();
+    if (queue.isEmpty) {
+      drained.complete();
+    }
     Future<void> drive(int slot) async {
+      final starting = _workers[slot];
+      if (!starting.isReady) {
+        try {
+          await Future.any([starting.ready, drained.future]);
+        } on Object catch (error) {
+          stderr.writeln('Worker ${starting.id} did not start, its tests run on the others: $error');
+          return;
+        }
+      }
       while (next < queue.length) {
+        if (next == queue.length - 1) {
+          drained.complete();
+        }
         final index = queue[next++];
         final worker = _workers[slot];
         final (file, name) = _split(names[index]);
@@ -1747,6 +1770,10 @@ class _WorkerPool {
     }
 
     await Future.wait([for (var slot = 0; slot < _workers.length; slot++) drive(slot)]);
+    if (_options.watch) {
+      // Reloads and reruns go to every worker.
+      await Future.wait(_workers.map((w) => w.ready));
+    }
 
     // Workers share an isolate across tests and run them longest first, not
     // in file order. A test that only passes in a fresh worker depends on
@@ -1936,7 +1963,8 @@ class _WorkerPool {
   /// shortcut: misses tests that ran in workers replaced after a crash or
   /// hang, upgrade by collecting before killing a worker.
   Future<List<vm.SourceReport>> coverage(String package) async {
-    return [..._finishedCoverage, ...await Future.wait(_workers.map((w) => w.coverage(package)))];
+    final ran = _workers.where((w) => w.isReady);
+    return [..._finishedCoverage, ...await Future.wait(ran.map((w) => w.coverage(package)))];
   }
 
   final LibraryScope _scope = LibraryScope.project();
@@ -1976,7 +2004,8 @@ class _WorkerPool {
     return byField.values.toList()..sort((a, b) => a.field.qualifiedName.compareTo(b.field.qualifiedName));
   }
 
-  Future<void> exit() => Future.wait(_workers.map((w) => w.exit()));
+  /// Kills the workers that never got ready, they ran nothing.
+  Future<void> exit() => Future.wait(_workers.map((w) => w.isReady ? w.exit() : Future.sync(w.kill)));
 }
 
 class _Worker {
@@ -2055,6 +2084,11 @@ class _Worker {
 
   Future<_Declared> get ready => _ready.future;
 
+  bool _isReady = false;
+
+  /// Declared its tests, so it can run them.
+  bool get isReady => _isReady;
+
   bool get isIdle => _current == null && !_exited;
 
   String get log => _log.toString();
@@ -2095,6 +2129,7 @@ class _Worker {
           _redeclared = null;
           redeclared.complete(declared);
         } else if (!_ready.isCompleted) {
+          _isReady = true;
           _ready.complete(declared);
         }
       case 'RESULT':
