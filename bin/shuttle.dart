@@ -93,7 +93,7 @@ Future<int> _runOnce(_Options options) async {
 
   var phase = Stopwatch()..start();
   final testFiles = _testFiles(options);
-  final entry = await _writeEntry(testFiles, sdk: sdk);
+  await _writeEntry(testFiles, sdk: sdk);
   final dill = File('$_outDir/entry${options.dillSuffix}.dill');
   final fingerprintFile = File('${dill.path}.fingerprint');
   final sourcesFile = File('${dill.path}.sources');
@@ -111,9 +111,11 @@ Future<int> _runOnce(_Options options) async {
   phases[assetsRebuilt ? 'bundle assets' : 'assets (cached)'] = phase.elapsedMilliseconds;
 
   phase = Stopwatch()..start();
+  var broken = const <String, String>{};
   if (!upToDate) {
-    final compiler = await _FrontendServer.start(sdk, dill, options);
-    await compiler.compile(entry);
+    final compiled = await _compileTestFiles(sdk, dill, options, testFiles);
+    final compiler = compiled.compiler;
+    broken = compiled.broken;
     await compiler.quit();
     sourcesFile.writeAsStringSync(compiler.sourcePaths.join('\n'));
     fingerprintFile.writeAsStringSync(_fingerprint(sourcesFile)!);
@@ -154,8 +156,9 @@ Future<int> _runOnce(_Options options) async {
   await pool.exit();
 
   _report(names, results);
-  _writeFileReports(options, pool.declarations, results);
-  final failed = results.values.where((r) => r.outcome == TestOutcome.failed).length;
+  _reportBroken(broken);
+  _writeFileReports(options, pool.declarations, results, broken);
+  final failed = results.values.where((r) => r.outcome == TestOutcome.failed).length + broken.length;
   final flaky = results.values.where((r) => r.outcome == TestOutcome.flaky).length;
   final skipped = results.values.where((r) => r.skipped).length;
   final testMs = results.values.fold<int>(0, (sum, r) => sum + r.ms);
@@ -206,7 +209,6 @@ Future<({String? filter, bool restart})> _watchSession(
 ) async {
   final sdk = _Sdk.locate();
   final packages = _PackageConfig.load();
-  final entry = await _writeEntry(_testFiles(options), sdk: sdk);
   final dill = File('$_outDir/watch.dill');
   if (await _ensureTestAssets(sdk)) {
     stdout.writeln('bundled assets');
@@ -215,9 +217,10 @@ Future<({String? filter, bool restart})> _watchSession(
   final assetDirectories = assetFiles.map((it) => File(it).parent.path).toSet();
 
   var phase = Stopwatch()..start();
-  final compiler = await _FrontendServer.start(sdk, dill, options);
-  await compiler.compile(entry);
+  final (:compiler, :entry, :broken) = await _compileTestFiles(sdk, dill, options, _testFiles(options));
   stdout.writeln('compiled in ${phase.elapsedMilliseconds}ms');
+  // shortcut: a broken file stays out until the watcher restarts.
+  _reportBroken(broken);
   // The compiled content of the project's files, path dependencies
   // included, to see what a change does to variables hot reload keeps.
   // The pub cache and the SDK would cost too much memory.
@@ -966,7 +969,12 @@ Future<bool> _ensureTestAssets(_Sdk sdk) async {
 }
 
 /// Writes the results to every `--file-reporter`.
-void _writeFileReports(_Options options, List<_Declaration> declarations, Map<int, _Result> results) {
+void _writeFileReports(
+  _Options options,
+  List<_Declaration> declarations,
+  Map<int, _Result> results,
+  Map<String, String> broken,
+) {
   if (options.fileReporters.isEmpty) {
     return;
   }
@@ -987,11 +995,73 @@ void _writeFileReports(_Options options, List<_Declaration> declarations, Map<in
           output: result.output,
         );
       }(),
+    for (final MapEntry(key: file, value: output) in broken.entries)
+      TestRecord(
+        file: file,
+        name: 'loading $file',
+        outcome: TestOutcome.failed,
+        duration: Duration.zero,
+        errors: [output],
+      ),
   ]);
   for (final (:format, :path) in options.fileReporters) {
     File(path)
       ..parent.createSync(recursive: true)
       ..writeAsStringSync(format == 'json' ? report.toJsonEvents() : report.toJUnitXml());
+  }
+}
+
+class _CompileError implements Exception {
+  _CompileError(this.output);
+
+  final String output;
+
+  @override
+  String toString() => output;
+}
+
+/// A compiler that compiled [testFiles] without [broken], the test files
+/// that don't compile, with their errors. Like `flutter test`, a broken
+/// file fails on its own and the others run.
+///
+/// An error outside the test files, like in `lib/`, fails the compile.
+Future<({_FrontendServer compiler, File entry, Map<String, String> broken})> _compileTestFiles(
+  _Sdk sdk,
+  File dill,
+  _Options options,
+  List<String> testFiles,
+) async {
+  final broken = <String, String>{};
+  while (true) {
+    final files = testFiles.where((it) => !broken.containsKey(it)).toList();
+    final entry = await _writeEntry(files, sdk: sdk);
+    final compiler = await _FrontendServer.start(sdk, dill, options);
+    try {
+      await compiler.compile(entry);
+      return (compiler: compiler, entry: entry, broken: broken);
+    } on _CompileError catch (error, stackTrace) {
+      await compiler.quit();
+      final lines = const LineSplitter().convert(error.output);
+      final failing = {
+        for (final file in files)
+          if (lines.any((it) => it.startsWith('$file:') || it.startsWith('${File(file).absolute.path}:'))) file,
+      };
+      if (failing.isEmpty) {
+        Error.throwWithStackTrace(error, stackTrace);
+      }
+      for (final file in failing) {
+        broken[file] = error.output;
+      }
+    }
+  }
+}
+
+/// Prints why the [broken] test files don't compile.
+void _reportBroken(Map<String, String> broken) {
+  for (final MapEntry(key: file, value: output) in broken.entries) {
+    stdout
+      ..writeln('\n✗ $file does not compile')
+      ..writeln(output.trim());
   }
 }
 
@@ -1083,8 +1153,7 @@ class _FrontendServer {
     _process.stdin.writeln('compile ${entry.absolute.uri}');
     final dill = await result.future;
     if (dill == null) {
-      stderr.writeln(_output);
-      throw StateError('Compilation failed');
+      throw _CompileError(_output.toString());
     }
     accept();
     return dill;
