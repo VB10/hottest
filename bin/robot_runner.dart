@@ -19,6 +19,7 @@
 // - --watch keeps compiler and workers alive. A file change is compiled
 //   incrementally and hot reloaded into the warm workers, which then rerun
 //   the selected tests.
+// - Bundles the assets into build/unit_test_assets when they changed.
 //
 // Run from the root of the Flutter project:
 //   dart path/to/robot_runner/bin/robot_runner.dart [--workers=N] [--no-asserts]
@@ -74,6 +75,10 @@ Future<int> _runOnce(_Options options) async {
   phases['scan'] = phase.elapsedMilliseconds;
 
   phase = Stopwatch()..start();
+  final assetsRebuilt = await _ensureTestAssets(sdk);
+  phases[assetsRebuilt ? 'bundle assets' : 'assets (cached)'] = phase.elapsedMilliseconds;
+
+  phase = Stopwatch()..start();
   if (!upToDate) {
     final compiler = await _FrontendServer.start(sdk, dill, options);
     await compiler.compile(entry);
@@ -127,7 +132,6 @@ Future<void> _watch(_Options options) async {
     if (!session.restart) {
       exit(0);
     }
-    stdout.writeln('Dependencies changed, restarting.');
   }
 }
 
@@ -140,6 +144,11 @@ Future<({String? filter, bool restart})> _watchSession(
   final packages = _PackageConfig.load();
   final entry = await _writeEntry(_testFiles(options));
   final dill = File('$_outDir/watch.dill');
+  if (await _ensureTestAssets(sdk)) {
+    stdout.writeln('bundled assets');
+  }
+  final assetFiles = _assetSources().map((it) => File(it).absolute.path).toSet();
+  final assetDirectories = assetFiles.map((it) => File(it).parent.path).toSet();
 
   var phase = Stopwatch()..start();
   final compiler = await _FrontendServer.start(sdk, dill, options);
@@ -180,6 +189,16 @@ Future<({String? filter, bool restart})> _watchSession(
   late final void Function() watchNewRoots;
 
   void onChange(FileSystemEvent event) {
+    // Workers and the asset bundle cache assets, a restart rebundles them.
+    // A new file in an asset directory may be a new asset.
+    final isAsset = assetFiles.contains(event.path) || assetDirectories.contains(File(event.path).parent.path);
+    if (isAsset) {
+      stdout.writeln('${event.path.split('/').last} changed, restarting.');
+      if (!done.isCompleted) {
+        done.complete(true);
+      }
+      return;
+    }
     if (!event.path.endsWith('.dart')) {
       return;
     }
@@ -234,6 +253,7 @@ Future<({String? filter, bool restart})> _watchSession(
   void onDependencies(FileSystemEvent event) {
     final name = event.path.split('/').last;
     if (name == 'pubspec.lock' || name == 'package_config.json') {
+      stdout.writeln('$name changed, restarting.');
       if (!done.isCompleted) {
         done.complete(true);
       }
@@ -637,9 +657,6 @@ void _writeIfChanged(File file, String content) {
 /// Covers path dependencies, the pub cache and the Flutter SDK, as the
 /// compiler lists every source it read. A new test file changes the
 /// generated entrypoint, which is one of them.
-///
-/// shortcut: misses changes to assets in build/unit_test_assets, which
-/// `flutter test` regenerates; run `flutter test` once after asset changes.
 String? _fingerprint(File sourcesFile) {
   if (!sourcesFile.existsSync()) {
     return null;
@@ -659,6 +676,66 @@ String _stamp(File file) {
     return 'missing';
   }
   return '${stat.size}:${stat.modified.microsecondsSinceEpoch}';
+}
+
+const _testAssets = 'build/unit_test_assets';
+
+/// The project files bundled into [_testAssets], from the last bundle.
+///
+/// A bundled file is the project file at the same path. Dependencies'
+/// assets under `packages/` change with the lockfile, the fonts and shaders
+/// of the SDK with the SDK.
+List<String> _assetSources() {
+  final bundle = Directory(_testAssets);
+  if (!bundle.existsSync()) {
+    return const [];
+  }
+  return bundle
+      .listSync(recursive: true)
+      .whereType<File>()
+      .map((file) => _projectAsset(file.path.substring(bundle.path.length + 1)))
+      .nonNulls
+      .toList()
+    ..sort();
+}
+
+String? _projectAsset(String bundled) {
+  if (bundled.startsWith('packages/')) {
+    return null;
+  }
+  return File(bundled).existsSync() ? bundled : null;
+}
+
+/// Stamps of everything that goes into the bundle. The directories of the
+/// assets cover files added next to them.
+String _assetFingerprint() {
+  final assets = _assetSources();
+  return [
+    for (final path in ['pubspec.yaml', 'pubspec.lock', ...assets]) '$path:${_stamp(File(path))}',
+    for (final directory in assets.map((it) => File(it).parent.path).toSet())
+      '$directory/:${Directory(directory).statSync().modified.microsecondsSinceEpoch}',
+  ].join('\n');
+}
+
+/// Bundles the assets into [_testAssets] when they changed since the last
+/// bundle. True when it bundled.
+///
+/// A trivial `flutter test` run bundles them exactly like for the tests:
+/// shaders for the tester, assets of dev dependencies included.
+Future<bool> _ensureTestAssets(_FlutterSdk sdk) async {
+  final fingerprintFile = File('$_outDir/assets.fingerprint');
+  final isUpToDate = fingerprintFile.existsSync() && fingerprintFile.readAsStringSync() == _assetFingerprint();
+  if (isUpToDate) {
+    return false;
+  }
+  final probe = File('$_outDir/assets_probe_test.dart');
+  _writeIfChanged(probe, "import 'package:flutter_test/flutter_test.dart';\n\nvoid main() => test('assets', () {});\n");
+  final result = await Process.run(sdk.flutter, ['test', '--no-pub', probe.path]);
+  if (result.exitCode != 0) {
+    throw ProcessException(sdk.flutter, ['test', probe.path], '${result.stdout}\n${result.stderr}', result.exitCode);
+  }
+  fingerprintFile.writeAsStringSync(_assetFingerprint());
+  return true;
 }
 
 /// The incremental frontend server, kept alive across recompiles.
@@ -997,10 +1074,10 @@ class _Worker {
         '--disable-asset-fonts',
         if (options.dartFlags != null) '--dart-flags=${options.dartFlags}',
         '--packages=.dart_tool/package_config.json',
-        '--flutter-assets-dir=build/unit_test_assets',
+        '--flutter-assets-dir=$_testAssets',
         dill.path,
       ],
-      environment: {'FLUTTER_TEST': 'true', 'APP_NAME': _packageName(), 'UNIT_TEST_ASSETS': 'build/unit_test_assets'},
+      environment: {'FLUTTER_TEST': 'true', 'APP_NAME': _packageName(), 'UNIT_TEST_ASSETS': _testAssets},
     );
     return _Worker._(id, process);
   }
