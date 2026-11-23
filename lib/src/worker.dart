@@ -22,8 +22,8 @@ const String protocolPrefix = '\u0001SHUTTLE ';
 /// on stdin, one at a time, in this warm process:
 ///
 /// - stdin: `RUN <index>`, `REDECLARE` (after a hot reload) or `EXIT`
-/// - stdout: `READY <json tests>` with name and declaration of each test,
-///   `RESULT <json>`
+/// - stdout: `READY <json>` with name and declaration of each test and the
+///   files that need another binding, `RESULT <json>`
 ///
 /// Output a test prints is captured and only reported when the test fails.
 Future<void> runWorker(
@@ -47,6 +47,35 @@ Future<void> runWorker(
 /// Errors of the test that runs right now.
 List<String>? _currentErrors;
 
+/// The test files this worker declares, from `SHUTTLE_FILES`, one per line.
+/// All files without it.
+final Set<String>? _ownFiles = Platform.environment['SHUTTLE_FILES']?.split('\n').toSet();
+
+/// Files whose tests need another test binding than the one an earlier file
+/// installed. Their tests run in other workers.
+final Set<String> _otherBinding = {};
+
+/// Declares the tests of the test file at [path] in a group named after it.
+///
+/// A worker has one test binding, the first file that installs one decides.
+/// A file that installs another one is left out and reported to the runner.
+void declareFile(String path, void Function() declare) {
+  final ownFiles = _ownFiles;
+  if (ownFiles != null && !ownFiles.contains(path)) {
+    return;
+  }
+  Declarer.current!.group(path, () {
+    try {
+      declare();
+    } on Object catch (error) {
+      if (!'$error'.contains('Binding is already initialized')) {
+        rethrow;
+      }
+      _otherBinding.add(path);
+    }
+  });
+}
+
 Future<void> _runWorker(
   Future<void> Function() testMain,
   Future<void> Function(Future<void> Function() testMain) testExecutable,
@@ -57,6 +86,7 @@ Future<void> _runWorker(
   Future<Suite> declare() async {
     // The traces locate each test in its file for the reports.
     final declarer = Declarer(collectTraces: true);
+    _otherBinding.clear();
     await declarer.declare(() => testExecutable(testMain));
     final suite = Suite(declarer.build(), SuitePlatform(Runtime.vm));
     tests.clear();
@@ -65,7 +95,8 @@ Future<void> _runWorker(
       for (final entry in group.entries) {
         if (entry is Group) {
           collect(entry, groups);
-        } else if (entry is Test) {
+        } else if (entry is Test && !_otherBinding.contains(groups.elementAtOrNull(1)?.name)) {
+          // groups[1] is the group of the file, see declareFile.
           tests.add((test: entry, groups: groups));
         }
       }
@@ -97,7 +128,10 @@ Future<void> _runWorker(
     stdout.writeln('$protocolPrefix$type ${jsonEncode(payload)}');
   }
 
-  send('READY', [for (final t in tests) _describe(t.test)]);
+  send('READY', {
+    'tests': [for (final t in tests) _describe(t.test)],
+    'otherBinding': _otherBinding.toList(),
+  });
 
   await for (final line in stdin.transform(utf8.decoder).transform(const LineSplitter())) {
     if (line == 'EXIT') {
@@ -106,7 +140,10 @@ Future<void> _runWorker(
     if (line == 'REDECLARE') {
       suite = await declare();
       setUpAllDone.clear();
-      send('READY', [for (final t in tests) _describe(t.test)]);
+      send('READY', {
+        'tests': [for (final t in tests) _describe(t.test)],
+        'otherBinding': _otherBinding.toList(),
+      });
       continue;
     }
     if (!line.startsWith('RUN ')) {

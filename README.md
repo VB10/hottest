@@ -59,8 +59,9 @@ dart path/to/shuttle/bin/shuttle.dart \
 - `--coverage` writes the line coverage of the project's `lib/` to `coverage/lcov.info`, `--coverage-path` elsewhere.
   It is collected from every worker before it exits.
 
-All test files share one isolate per worker, so they need the same test binding.
-Pass the files that share a binding, or exclude a file whose tests install a different one, and run the others with `flutter test`.
+A worker runs one test binding, and Flutter runs a binding only on the root isolate.
+When a test file installs another binding than the files before it, for example `testWidgets` next to a custom binding, the worker leaves the file out.
+Those files get their own workers, and the workers are split between the bindings by their number of tests.
 
 ## Tests that depend on other tests
 

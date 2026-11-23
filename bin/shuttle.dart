@@ -97,7 +97,7 @@ Future<int> _runOnce(_Options options) async {
   phases[upToDate ? 'compile (cached)' : 'compile'] = phase.elapsedMilliseconds;
 
   phase = Stopwatch()..start();
-  final pool = _WorkerPool(sdk, dill, options);
+  final pool = _Pools(sdk, dill, options);
   final names = await pool.start();
   phases['workers ready'] = phase.elapsedMilliseconds;
 
@@ -191,7 +191,7 @@ Future<({String? filter, bool restart})> _watchSession(
   };
 
   phase = Stopwatch()..start();
-  final pool = _WorkerPool(sdk, dill, options);
+  final pool = _Pools(sdk, dill, options);
   var names = await pool.start();
   stdout.writeln('${options.workers} workers ready in ${phase.elapsedMilliseconds}ms');
 
@@ -286,7 +286,13 @@ Future<({String? filter, bool restart})> _watchSession(
         }
         compiler.accept();
         compiled.addAll(contents);
-        names = await pool.redeclare();
+        final redeclared = await pool.redeclare();
+        if (redeclared == null) {
+          stdout.writeln('A test file changed its test binding, restarting workers.');
+          restartWorkers();
+          return;
+        }
+        names = redeclared;
         watchNewRoots();
         stdout.writeln(
           '${files.map((f) => f.pathSegments.last).join(', ')}: '
@@ -727,7 +733,8 @@ List<String> _testFiles(_Options options) {
 /// Writes the entrypoint that imports [testFiles], next to the worker.
 ///
 /// Every file becomes a group named after its path, with a golden comparator
-/// relative to that file, as `flutter test` sets up per file.
+/// relative to that file, as `flutter test` sets up per file. The worker
+/// leaves out files of other workers, see `declareFile`.
 Future<File> _writeEntry(List<String> testFiles) async {
   Directory(_outDir).createSync(recursive: true);
   // The worker compiles with the project's packages, so the project needs no
@@ -750,7 +757,7 @@ Future<File> _writeEntry(List<String> testFiles) async {
   for (var i = 0; i < testFiles.length; i++) {
     final uri = File(testFiles[i]).absolute.uri;
     buffer
-      ..writeln("  group('${testFiles[i].substring('test/'.length)}', () {")
+      ..writeln("  declareFile('${testFiles[i].substring('test/'.length)}', () {")
       ..writeln("    setUp(() => goldenFileComparator = LocalFileComparator(Uri.parse('$uri')));")
       ..writeln('    t$i.main();')
       ..writeln('  });');
@@ -1007,6 +1014,9 @@ class _FrontendServer {
 /// A test and where its file declares it, when known.
 typedef _Declaration = ({String name, String? url, int? line, int? column});
 
+/// The tests a worker declared, and the files it left out for their binding.
+typedef _Declared = ({List<_Declaration> tests, List<String> otherBinding});
+
 class _Result {
   _Result(this.ms, this.errors, this.output, {this.isolationDependent = false, this.skipped = false});
 
@@ -1028,46 +1038,179 @@ class _Result {
   }
 }
 
-/// Warm workers that pull tests from a shared queue.
-class _WorkerPool {
-  _WorkerPool(this._sdk, this._dill, this._options);
+/// Timings and failures of earlier runs, which order the queue.
+class _History {
+  _History() {
+    if (_timingsFile.existsSync()) {
+      timings = (jsonDecode(_timingsFile.readAsStringSync()) as Map).cast<String, int>();
+    }
+    if (_failedFile.existsSync()) {
+      failed = (jsonDecode(_failedFile.readAsStringSync()) as List).cast<String>().toSet();
+    }
+  }
+
+  Map<String, int> timings = {};
+  static File get _timingsFile => File('$_outDir/timings.json');
+
+  /// Tests that failed when they last ran, in this or an earlier run.
+  Set<String> failed = {};
+  static File get _failedFile => File('$_outDir/failed.json');
+
+  void save() {
+    _timingsFile.writeAsStringSync(jsonEncode(timings));
+    _failedFile.writeAsStringSync(jsonEncode(failed.toList()..sort()));
+  }
+}
+
+/// One [_WorkerPool] per test binding, as tests of different bindings can't
+/// share an isolate and Flutter only runs a binding on the root isolate.
+///
+/// Test indices count through the pools in order.
+class _Pools {
+  _Pools(this._sdk, this._dill, this._options);
 
   final _FlutterSdk _sdk;
   final File _dill;
   final _Options _options;
+  final _History _history = _History();
+  final List<_WorkerPool> _pools = [];
+
+  /// The tests of all pools, in declaration order per pool.
+  List<_Declaration> get declarations => [for (final pool in _pools) ...pool.declarations];
+
+  List<String> get _names => [for (final it in declarations) it.name];
+
+  /// Starts a worker that declares all files. The files it leaves out for
+  /// their binding go to a next pool, until every file has one. Then the
+  /// workers are split by the number of tests.
+  Future<List<String>> start() async {
+    var nextId = 0;
+    Set<String>? files;
+    while (true) {
+      final pool = _WorkerPool(_sdk, _dill, _options, _history, files: files, firstId: nextId);
+      nextId += 1000;
+      final otherBinding = await pool.start();
+      _pools.add(pool);
+      if (otherBinding.isEmpty) {
+        break;
+      }
+      if (files != null && otherBinding.length == files.length) {
+        throw StateError('No worker could declare $otherBinding');
+      }
+      files = otherBinding.toSet();
+    }
+    final total = max(1, declarations.length);
+    await Future.wait([
+      for (final pool in _pools) pool.grow(max(1, (_options.workers * pool.declarations.length / total).round())),
+    ]);
+    if (_pools.length > 1) {
+      stdout.writeln(
+        '${_pools.length} test bindings: '
+        '${_pools.map((it) => '${it.declarations.length} tests in ${it.workerCount} workers').join(', ')}',
+      );
+    }
+    return _names;
+  }
+
+  Future<Map<int, _Result>> runAll(List<String> names, String? filter) async {
+    final seed = _options.seed;
+    if (seed != null) {
+      stdout.writeln('Shuffling test order with --test-randomize-ordering-seed=$seed');
+    }
+    final results = <int, _Result>{};
+    var offset = 0;
+    final runs = <Future<void>>[];
+    for (final pool in _pools) {
+      final start = offset;
+      final count = pool.declarations.length;
+      runs.add(
+        pool.runAll(names.sublist(start, start + count), filter).then((local) {
+          results.addAll({for (final e in local.entries) start + e.key: e.value});
+        }),
+      );
+      offset += count;
+    }
+    await Future.wait(runs);
+    stdout.writeln();
+    _history.save();
+    return results;
+  }
+
+  /// Reloads [delta] into every worker. False when a worker rejected it.
+  Future<bool> hotReload(String delta) async {
+    final reports = await Future.wait(_pools.map((it) => it.hotReload(delta)));
+    return reports.every((ok) => ok);
+  }
+
+  /// The names after the reload, or null when a file changed its binding
+  /// and needs another pool.
+  Future<List<String>?> redeclare() async {
+    final otherBindings = await Future.wait(_pools.map((it) => it.redeclare()));
+    for (var i = 0; i < _pools.length; i++) {
+      // What a pool leaves out is exactly what the next pool declares.
+      final expected = i + 1 < _pools.length ? _pools[i + 1].files! : const <String>{};
+      final leftOut = otherBindings[i].toSet();
+      if (leftOut.length != expected.length || !expected.containsAll(leftOut)) {
+        return null;
+      }
+    }
+    return _names;
+  }
+
+  Future<List<vm.SourceReport>> coverage(String package) async {
+    return [for (final reports in await Future.wait(_pools.map((it) => it.coverage(package)))) ...reports];
+  }
+
+  Future<List<StaticChange>> staticStateChanges() async {
+    return [for (final changes in await Future.wait(_pools.map((it) => it.staticStateChanges()))) ...changes];
+  }
+
+  Future<void> exit() => Future.wait(_pools.map((it) => it.exit()));
+}
+
+/// Warm workers that pull tests from a shared queue.
+class _WorkerPool {
+  _WorkerPool(this._sdk, this._dill, this._options, this._history, {required this.files, required int firstId})
+    : _nextId = firstId;
+
+  final _FlutterSdk _sdk;
+  final File _dill;
+  final _Options _options;
+  final _History _history;
   final List<_Worker> _workers = [];
-  int _nextId = 0;
+  int _nextId;
 
-  Map<String, int> _timings = {};
-  File get _timingsFile => File('$_outDir/timings.json');
+  /// The test files, relative to `test/`, this pool's workers declare. All
+  /// files the other pools don't take when null.
+  final Set<String>? files;
 
-  /// Tests that failed when they last ran, in this or an earlier run.
-  Set<String> _failed = {};
-  File get _failedFile => File('$_outDir/failed.json');
+  int get workerCount => _workers.length;
 
   /// The tests of the program, in declaration order.
   List<_Declaration> declarations = const [];
 
-  /// The names of [declarations], which test indices refer to.
+  /// Starts one worker and returns the files it left out for their binding.
   Future<List<String>> start() async {
-    if (_timingsFile.existsSync()) {
-      _timings = (jsonDecode(_timingsFile.readAsStringSync()) as Map).cast<String, int>();
-    }
-    if (_failedFile.existsSync()) {
-      _failed = (jsonDecode(_failedFile.readAsStringSync()) as List).cast<String>().toSet();
-    }
-    _workers.addAll(await Future.wait([for (var i = 0; i < _options.workers; i++) _spawn()]));
-    final all = await Future.wait(_workers.map((w) => w.ready));
+    final worker = await _spawn();
+    _workers.add(worker);
+    final declared = await worker.ready;
+    declarations = declared.tests;
+    return declared.otherBinding;
+  }
+
+  /// Starts more workers until there are [count].
+  Future<void> grow(int count) async {
+    final added = await Future.wait([for (var i = _workers.length; i < count; i++) _spawn()]);
+    await Future.wait(added.map((w) => w.ready));
+    _workers.addAll(added);
     if (_options.checkStaticState) {
       final index = await _staticFields(_workers.first);
       final snapshots = await Future.wait(_workers.map((w) => w.captureStaticState(index)));
       _baselines.addAll({for (var i = 0; i < _workers.length; i++) _workers[i]: snapshots[i]});
     }
-    declarations = all.first;
-    return [for (final it in declarations) it.name];
   }
 
-  Future<_Worker> _spawn() => _Worker.start(_nextId++, _sdk, _dill, _options);
+  Future<_Worker> _spawn() => _Worker.start(_nextId++, _sdk, _dill, _options, files);
 
   Future<Map<int, _Result>> runAll(List<String> names, String? filter) async {
     final selected = [
@@ -1077,13 +1220,12 @@ class _WorkerPool {
     final queue = [for (var i = _options.shardIndex; i < selected.length; i += _options.totalShards) selected[i]];
     final seed = _options.seed;
     if (seed != null) {
-      stdout.writeln('Shuffling test order with --test-randomize-ordering-seed=$seed');
       queue.shuffle(Random(seed));
     } else {
       // Tests that failed last time first, so a red result shows up fast,
       // then the longest first, so the workers finish together.
-      int rank(int index) => _failed.contains(names[index]) ? 0 : 1;
-      int duration(int index) => _timings[names[index]] ?? 1 << 20;
+      int rank(int index) => _history.failed.contains(names[index]) ? 0 : 1;
+      int duration(int index) => _history.timings[names[index]] ?? 1 << 20;
       queue.sort((a, b) {
         final byFailure = rank(a).compareTo(rank(b));
         return byFailure != 0 ? byFailure : duration(b).compareTo(duration(a));
@@ -1123,7 +1265,6 @@ class _WorkerPool {
     }
 
     await Future.wait([for (var slot = 0; slot < _workers.length; slot++) drive(slot)]);
-    stdout.writeln();
 
     // Workers share an isolate across tests and run them longest first, not
     // in file order. A test that only passes in a fresh worker depends on
@@ -1172,18 +1313,16 @@ class _WorkerPool {
         }
       }
     }
-    _timings = {..._timings, for (final e in results.entries) names[e.key]: e.value.ms};
-    _timingsFile.writeAsStringSync(jsonEncode(_timings));
+    _history.timings = {..._history.timings, for (final e in results.entries) names[e.key]: e.value.ms};
     // A test that only passed in a fresh worker still failed in the run.
     final failedNow = {
       for (final e in results.entries)
         if (!e.value.passed || e.value.isolationDependent) names[e.key],
     };
-    _failed = {
-      ..._failed.difference({for (final index in results.keys) names[index]}),
+    _history.failed = {
+      ..._history.failed.difference({for (final index in results.keys) names[index]}),
       ...failedNow,
     };
-    _failedFile.writeAsStringSync(jsonEncode(_failed.toList()..sort()));
     return results;
   }
 
@@ -1193,10 +1332,12 @@ class _WorkerPool {
     return reports.every((ok) => ok);
   }
 
+  /// Declares the tests again and returns the files left out for their
+  /// binding.
   Future<List<String>> redeclare() async {
     final all = await Future.wait(_workers.map((w) => w.redeclare()));
-    declarations = all.first;
-    return [for (final it in declarations) it.name];
+    declarations = all.first.tests;
+    return all.first.otherBinding;
   }
 
   /// Line coverage of the libraries of [package] in every worker.
@@ -1254,11 +1395,7 @@ class _Worker {
     _process.exitCode.then((code) {
       _exited = true;
       if (!_ready.isCompleted) {
-        final hint = _log.toString().contains('Binding is already initialized')
-            ? '\nAll test files share one worker and need the same test binding. '
-                  'Pass the test files to run, or --exclude the file in the stack trace.'
-            : '';
-        _ready.completeError(StateError('worker $id exited with $code before ready:\n$_log$hint'));
+        _ready.completeError(StateError('worker $id exited with $code before ready:\n$_log'));
       }
       _current?.complete(_Result(0, ['worker $id exited with $code'], _log.toString()));
       _current = null;
@@ -1268,7 +1405,7 @@ class _Worker {
     });
   }
 
-  static Future<_Worker> start(int id, _FlutterSdk sdk, File dill, _Options options) async {
+  static Future<_Worker> start(int id, _FlutterSdk sdk, File dill, _Options options, Set<String>? files) async {
     final process = await Process.start(
       sdk.tester,
       [
@@ -1289,15 +1426,20 @@ class _Worker {
         '--flutter-assets-dir=$_testAssets',
         dill.path,
       ],
-      environment: {'FLUTTER_TEST': 'true', 'APP_NAME': _packageName(), 'UNIT_TEST_ASSETS': _testAssets},
+      environment: {
+        'FLUTTER_TEST': 'true',
+        'APP_NAME': _packageName(),
+        'UNIT_TEST_ASSETS': _testAssets,
+        if (files != null) 'SHUTTLE_FILES': files.join('\n'),
+      },
     );
     return _Worker._(id, process);
   }
 
   final int id;
   final Process _process;
-  final _ready = Completer<List<_Declaration>>();
-  Completer<List<_Declaration>>? _redeclared;
+  final _ready = Completer<_Declared>();
+  Completer<_Declared>? _redeclared;
   Completer<_Result>? _current;
   final _bye = Completer<void>();
   final _log = StringBuffer();
@@ -1305,7 +1447,7 @@ class _Worker {
   vm.VmService? _service;
   bool _exited = false;
 
-  Future<List<_Declaration>> get ready => _ready.future;
+  Future<_Declared> get ready => _ready.future;
 
   bool get isIdle => _current == null && !_exited;
 
@@ -1331,8 +1473,9 @@ class _Worker {
     final payload = jsonDecode(message.substring(space + 1));
     switch (type) {
       case 'READY':
+        final map = payload as Map;
         final declarations = [
-          for (final test in (payload as List).cast<Map>())
+          for (final test in (map['tests'] as List).cast<Map>())
             (
               name: test['name'] as String,
               url: test['url'] as String?,
@@ -1340,12 +1483,13 @@ class _Worker {
               column: test['column'] as int?,
             ),
         ];
+        final declared = (tests: declarations, otherBinding: (map['otherBinding'] as List).cast<String>());
         final redeclared = _redeclared;
         if (redeclared != null) {
           _redeclared = null;
-          redeclared.complete(declarations);
+          redeclared.complete(declared);
         } else if (!_ready.isCompleted) {
-          _ready.complete(declarations);
+          _ready.complete(declared);
         }
       case 'RESULT':
         final map = payload as Map;
@@ -1419,8 +1563,8 @@ class _Worker {
     );
   }
 
-  Future<List<_Declaration>> redeclare() {
-    final completer = _redeclared = Completer<List<_Declaration>>();
+  Future<_Declared> redeclare() {
+    final completer = _redeclared = Completer<_Declared>();
     _process.stdin.writeln('REDECLARE');
     return completer.future;
   }
