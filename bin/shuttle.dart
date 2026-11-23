@@ -44,6 +44,7 @@ import 'package:shuttle/src/dart_version.dart';
 import 'package:shuttle/src/progress.dart';
 import 'package:shuttle/src/retained_initializers.dart';
 import 'package:shuttle/src/shared_test_variables.dart';
+import 'package:shuttle/src/snapshot.dart';
 import 'package:shuttle/src/static_state.dart';
 import 'package:shuttle/src/test_report.dart';
 import 'package:vm_service/vm_service.dart' as vm;
@@ -114,7 +115,8 @@ Future<int?> _relaunchOnNewerDart(_Sdk sdk, List<String> args) async {
     return null;
   }
   final dart = '${sdk.dartSdk}/bin/dart';
-  final shuttleRoot = File.fromUri(Platform.script).parent.parent.path;
+  // A snapshot runs from the cache, the launcher says where the sources are.
+  final shuttleRoot = Platform.environment['SHUTTLE_ROOT'] ?? File.fromUri(Platform.script).parent.parent.path;
   final home = Platform.environment['HOME'] ?? Directory.systemTemp.path;
   final cache = Directory('$home/.cache/shuttle/dart-$version')..createSync(recursive: true);
   final packages = File('${cache.path}/.dart_tool/package_config.json');
@@ -139,13 +141,14 @@ dependencies:
       throw _UsageException('Could not resolve shuttle for Dart $version:\n${pubGet.stderr}');
     }
   }
-  final process = await Process.start(
-    dart,
-    ['--packages=${packages.path}', Platform.script.toFilePath(), ...args],
-    mode: ProcessStartMode.inheritStdio,
+  return runShuttleSnapshot(
+    dart: dart,
+    shuttleRoot: shuttleRoot,
+    packages: packages.path,
+    snapshot: File('${cache.path}/resolved.dill'),
+    args: args,
     environment: {'SHUTTLE_RELAUNCHED': 'true'},
   );
-  return process.exitCode;
 }
 
 /// The Flutter root that `flutter --version --machine` reports.
