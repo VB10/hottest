@@ -1016,6 +1016,9 @@ List<String> _testFiles(_Options options) {
       files.add(normalized);
       continue;
     }
+    if (!Directory(normalized).existsSync()) {
+      throw _UsageException('$path does not exist');
+    }
     files.addAll(
       Directory(
         normalized,
@@ -1730,15 +1733,17 @@ class _WorkerPool {
     // Each worker starts one more worker on its first and second test, so
     // the workers grow 1, 3, 7, 15 while tests are left, and a small suite
     // never boots workers it has no tests for.
+    // Counted when they start, so ramping up never passes the slots.
+    var spawned = _workers.length;
     void rampUp() {
-      if (_workers.length >= slots || next >= queue.length) {
+      if (spawned >= slots || next >= queue.length) {
         return;
       }
-      final slot = _workers.length;
+      spawned++;
       drives.add(
         _spawn().then((worker) {
           _workers.add(worker);
-          return drive(slot);
+          return drive(_workers.length - 1);
         }),
       );
     }
