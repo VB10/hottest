@@ -22,10 +22,15 @@ class FileScheduler {
   /// [ordered] files stay on the worker that claimed them, as their tests
   /// rely on the tests before them. [workers] is how many share the tests.
   /// [setUpMs] is what sharing a file cost in earlier runs.
+  ///
+  /// [fontFiles] load real fonts, which stay in the engine for the rest of
+  /// the worker. A worker that ran one only takes those from then on, so
+  /// every other file runs with the test font, as in flutter test.
   FileScheduler(
     Map<String, List<int>> testsByFile, {
     required this._expectedMs,
     this._ordered = const {},
+    this._fontFiles = const {},
     this._workers = 1,
     Map<String, int> setUpMs = const {},
   }) : setUpMs = {...setUpMs},
@@ -39,7 +44,11 @@ class FileScheduler {
   final List<String> _unclaimed;
   final int? Function(int index) _expectedMs;
   final Set<String> _ordered;
+  final Set<String> _fontFiles;
   final int _workers;
+
+  /// Workers that ran a test of a [_fontFiles] file.
+  final Set<int> _withFonts = {};
   int _left;
 
   /// The file each worker claimed.
@@ -104,13 +113,16 @@ class FileScheduler {
         return _take(worker, behind, _remaining[behind]!.removeLast());
       }
     }
-    while (_unclaimed.isNotEmpty) {
-      final file = _unclaimed.removeAt(0);
-      if (_remaining[file]!.isEmpty) {
-        continue;
-      }
-      _owner[worker] = file;
-      return _take(worker, file, _remaining[file]!.removeAt(0));
+    _unclaimed.removeWhere((file) => _remaining[file]!.isEmpty);
+    // A worker without fonts loads them only when no other file is left, a
+    // worker with fonts only takes files that load them too.
+    final withoutFonts = _unclaimed.where((file) => !_fontFiles.contains(file)).firstOrNull;
+    final withFonts = _unclaimed.where(_fontFiles.contains).firstOrNull;
+    final claim = _withFonts.contains(worker) ? withFonts : withoutFonts ?? withFonts;
+    if (claim != null) {
+      _unclaimed.remove(claim);
+      _owner[worker] = claim;
+      return _take(worker, claim, _remaining[claim]!.removeAt(0));
     }
     final file = _fileToShare(worker);
     if (file == null) {
@@ -187,8 +199,26 @@ class FileScheduler {
     _notify();
   }
 
+  /// Whether [worker] may run a test of [file]: not after fonts were loaded
+  /// in it, unless the file loads them too.
+  bool _mayRun(int worker, String file) => !_withFonts.contains(worker) || _fontFiles.contains(file);
+
+  /// Whether [worker] has nothing to do because it loaded fonts, while files
+  /// without fonts wait for a worker. A new process can take them.
+  bool needsRestart(int worker) => _withFonts.contains(worker) && _unclaimed.any((file) => !_fontFiles.contains(file));
+
+  /// [worker] runs in a new process, without the files it set up and the
+  /// fonts it loaded before.
+  void restarted(int worker) {
+    _withFonts.remove(worker);
+    _setUp.remove(worker);
+  }
+
   int _take(int worker, String file, int index) {
     _left--;
+    if (_fontFiles.contains(file)) {
+      _withFonts.add(worker);
+    }
     _fileOf[index] = file;
     if ((_setUp[worker] ??= {}).add(file)) {
       _firsts.add(index);
@@ -207,7 +237,7 @@ class FileScheduler {
     String? best;
     var bestGain = minGainMs;
     for (final MapEntry(key: file, value: tests) in _remaining.entries) {
-      if (tests.length < 2 || _ordered.contains(file)) {
+      if (tests.length < 2 || _ordered.contains(file) || !_mayRun(worker, file)) {
         continue;
       }
       final setUpMs = _setUpMsOf(file);
