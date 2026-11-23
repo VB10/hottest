@@ -621,8 +621,15 @@ List<SharedTestVariable> _sharedTestVariablesOf(String path) {
 ///
 /// [shared] is the worker it failed in, right after it failed. [fresh] is a
 /// fresh worker right after it passed there.
-void _reportCandidates(String testName, StaticStateSnapshot? shared, StaticStateSnapshot? fresh) {
+void _reportCandidates(String testName, _Result failure, StaticStateSnapshot? shared, StaticStateSnapshot? fresh) {
   stdout.writeln('\n⚠ failed after other tests in a shared worker, passed in a fresh one: $testName');
+  // The fresh worker runs it while the others are done, on an idle CPU.
+  if (failure.errors.any((it) => it.contains('TimeoutException'))) {
+    stdout.writeln(
+      '  It timed out. The fresh worker ran it without the load of the other workers, '
+      'so it may depend on timing instead of, or as well as, state of earlier tests.',
+    );
+  }
   if (shared != null && fresh != null) {
     final ignored = _ignoredStaticFields();
     final differences = shared
@@ -1793,7 +1800,7 @@ class _WorkerPool {
       ]);
       for (final e in results.entries) {
         if (e.value.isolationDependent) {
-          reports.add(() => _reportCandidates(names[e.key], failureStates[e.key], freshStates[e.key]));
+          reports.add(() => _reportCandidates(names[e.key], e.value, failureStates[e.key], freshStates[e.key]));
         }
       }
     }
