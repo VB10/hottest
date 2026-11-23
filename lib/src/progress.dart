@@ -58,6 +58,7 @@ String summaryLine({
   required int failed,
   required int skipped,
   required Duration took,
+  int orderDependent = 0,
   required int workers,
   required bool color,
 }) {
@@ -66,6 +67,7 @@ String summaryLine({
     if (failed > 0) paint(_red, '✗ $failed failed'),
     paint(_green, '✓ $passed passed'),
     if (skipped > 0) paint(_yellow, '○ $skipped skipped'),
+    if (orderDependent > 0) paint(_yellow, '⚠ $orderDependent passed only in a fresh worker, see above'),
     paint(_dim, 'in ${formatDuration(took)} on $workers workers'),
   ].join('  ');
 }

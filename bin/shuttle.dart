@@ -141,6 +141,7 @@ Future<int> _runOnce(_Options options) async {
       passed: results.length - failed - skipped,
       failed: failed,
       skipped: skipped,
+      orderDependent: results.values.where((r) => r.isolationDependent).length,
       took: total.elapsed,
       workers: options.workers,
       color: isInteractive,
@@ -217,6 +218,7 @@ Future<({String? filter, bool restart})> _watchSession(
       passed: results.length - failed - skipped,
       failed: failed,
       skipped: skipped,
+      orderDependent: results.values.where((r) => r.isolationDependent).length,
       took: stopwatch.elapsed,
       workers: options.workers,
       color: isInteractiveTerminal(),
@@ -1410,10 +1412,11 @@ class _WorkerPool {
       }
     }
     _history.timings = {..._history.timings, for (final e in results.entries) names[e.key]: e.value.ms};
-    // A test that only passed in a fresh worker still failed in the run.
+    // Not a test that only passed in a fresh worker: first in the queue, no
+    // earlier test could leave state behind, and it would pass unnoticed.
     final failedNow = {
       for (final e in results.entries)
-        if (!e.value.passed || e.value.isolationDependent) names[e.key],
+        if (!e.value.passed) names[e.key],
     };
     _history.failed = {
       ..._history.failed.difference({for (final index in results.keys) names[index]}),
