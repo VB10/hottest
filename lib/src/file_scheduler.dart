@@ -88,6 +88,48 @@ class FileScheduler {
     return _take(worker, file, _remaining[file]!.removeLast());
   }
 
+  /// [next], followed by more tests of the same file while they are
+  /// expected to take [budgetMs] together, so tiny tests go out in one
+  /// message instead of a round trip each. Empty when none is free.
+  List<int> nextBatch(int worker, {int budgetMs = 50, int maxCount = 100}) {
+    final first = next(worker);
+    if (first == null) {
+      return const [];
+    }
+    final file = _fileOf[first]!;
+    final batch = [first];
+    // A shared file goes out a test at a time, from its end.
+    if (_owner[worker] != file) {
+      return batch;
+    }
+    final remaining = _remaining[file]!;
+    var budget = budgetMs - (_estimateMs(file, first) ?? budgetMs);
+    while (remaining.isNotEmpty && batch.length < maxCount) {
+      final estimate = _estimateMs(file, remaining.first);
+      if (estimate == null || estimate > budget) {
+        break;
+      }
+      budget -= estimate;
+      batch.add(_take(worker, file, remaining.removeAt(0)));
+    }
+    return batch;
+  }
+
+  /// Puts back [indices] that were handed out to a worker that stopped
+  /// before it ran them, to run first.
+  void giveBack(List<int> indices) {
+    for (final index in indices.reversed) {
+      final file = _fileOf.remove(index);
+      if (file == null) {
+        continue;
+      }
+      _remaining[file]!.insert(0, index);
+      _firsts.remove(index);
+      _left++;
+    }
+    _notify();
+  }
+
   /// Records that a test finished after [ms].
   void finished(int index, {required int ms}) {
     final file = _fileOf[index];
@@ -143,12 +185,17 @@ class FileScheduler {
     return best;
   }
 
+  /// How long a test of [file] takes, null when nothing says so yet.
+  int? _estimateMs(String file, int index) {
+    final ran = _ran[file];
+    return _expectedMs(index) ?? (ran == null ? null : ran.ms ~/ ran.count);
+  }
+
   /// How long [tests] of [file] take, null when nothing says so yet.
   int? _leftMs(String file, List<int> tests) {
-    final ran = _ran[file];
     var sum = 0;
     for (final index in tests) {
-      final expected = _expectedMs(index) ?? (ran == null ? null : ran.ms ~/ ran.count);
+      final expected = _estimateMs(file, index);
       if (expected == null) {
         return null;
       }

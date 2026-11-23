@@ -60,6 +60,34 @@ void main() {
     expect(scheduler.next(2), isNull);
   });
 
+  test('sends tiny tests of its own file in one batch', () {
+    final scheduler = FileScheduler({
+      'a_test.dart': [0, 1, 2, 3, 4],
+      'b_test.dart': [5, 6],
+    }, expectedMs: (index) => index == 3 ? 500 : 1);
+    expect(scheduler.nextBatch(1), [0, 1, 2]);
+    expect(scheduler.nextBatch(1), [3]);
+    expect(scheduler.nextBatch(1), [4]);
+  });
+
+  test('sends tests one at a time while their duration is unknown', () {
+    final scheduler = FileScheduler({
+      'a_test.dart': [0, 1, 2],
+    }, expectedMs: (_) => null);
+    expect(scheduler.nextBatch(1), [0]);
+  });
+
+  test('gives back tests a worker did not run, to run first', () {
+    final scheduler = FileScheduler({
+      'a_test.dart': [0, 1, 2],
+    }, expectedMs: (_) => 1);
+    expect(scheduler.nextBatch(1), [0, 1, 2]);
+    expect(scheduler.isDrained, isTrue);
+    scheduler.giveBack([1, 2]);
+    expect(scheduler.isDrained, isFalse);
+    expect(scheduler.nextBatch(1), [1, 2]);
+  });
+
   test('reports changes', () async {
     final scheduler = FileScheduler({
       'a_test.dart': [0],

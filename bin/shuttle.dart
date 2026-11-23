@@ -33,6 +33,7 @@
 //          [--flutter-sdk=<folder> | --flutter-binary=<path> | --flutter-command=<"puro flutter">
 //           | --dart-sdk=<folder> | --dart-binary=<path> | --dart-command=<"puro dart">]
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:ffi' show Abi;
 import 'dart:io';
@@ -1912,8 +1913,8 @@ class _WorkerPool {
       var rampUps = 2;
       while (!scheduler.isDrained) {
         final worker = _workers[slot];
-        final index = scheduler.next(slot);
-        if (index == null) {
+        final batch = scheduler.nextBatch(slot, maxCount: _options.freshWorkerPerTest ? 1 : 100);
+        if (batch.isEmpty) {
           // Every file is claimed and none is worth sharing yet.
           await scheduler.changed;
           continue;
@@ -1922,35 +1923,46 @@ class _WorkerPool {
           rampUps--;
           rampUp();
         }
-        final (file, name) = _split(names[index]);
-        progress.started(worker.id, file, name);
-        final roundTrip = Stopwatch()..start();
-        final result = await worker
-            .run(index)
-            .timeout(
-              _hardTimeout,
-              onTimeout: () => _Result(_hardTimeout.inMilliseconds, ['hard timeout after $_hardTimeout'], worker.log),
-            );
-        results[index] = result;
-        // The round trip, as thousands of tiny tests take mostly that.
-        scheduler.finished(index, ms: roundTrip.elapsedMilliseconds);
-        progress.finished(
-          worker.id,
-          file,
-          name,
-          result.outcome,
-          Duration(milliseconds: result.ms),
-          pool: _firstId,
-          expected: expected(index),
-        );
-        final isDiagnosable = !result.passed && worker.isIdle && failureStates.length < _maxReplays;
-        if (isDiagnosable) {
-          final state = await _tryCaptureStaticState(worker);
-          if (state != null) {
-            failureStates[index] = state;
+        final pending = worker.runBatch(batch);
+        var hung = false;
+        for (var i = 0; i < batch.length; i++) {
+          final index = batch[i];
+          final (file, name) = _split(names[index]);
+          progress.started(worker.id, file, name);
+          final roundTrip = Stopwatch()..start();
+          final result = await pending[i].timeout(
+            _hardTimeout,
+            onTimeout: () {
+              hung = true;
+              return _Result(_hardTimeout.inMilliseconds, ['hard timeout after $_hardTimeout'], worker.log);
+            },
+          );
+          results[index] = result;
+          // The round trip, as thousands of tiny tests take mostly that.
+          scheduler.finished(index, ms: roundTrip.elapsedMilliseconds);
+          progress.finished(
+            worker.id,
+            file,
+            name,
+            result.outcome,
+            Duration(milliseconds: result.ms),
+            pool: _firstId,
+            expected: expected(index),
+          );
+          if (hung || worker.hasExited) {
+            // The rest of the batch never ran in it.
+            scheduler.giveBack(batch.sublist(i + 1));
+            break;
+          }
+          final isDiagnosable = !result.passed && worker.isIdle && failureStates.length < _maxReplays;
+          if (isDiagnosable) {
+            final state = await _tryCaptureStaticState(worker);
+            if (state != null) {
+              failureStates[index] = state;
+            }
           }
         }
-        if (!worker.isIdle || _options.freshWorkerPerTest) {
+        if (hung || worker.hasExited || _options.freshWorkerPerTest) {
           // Hung or crashed: replace the worker. The test already failed.
           // An idle one exits, so its tearDownAll cleans up.
           await (worker.isIdle ? worker.exit() : Future.sync(worker.kill));
@@ -2245,8 +2257,9 @@ class _Worker {
       if (!_ready.isCompleted) {
         _ready.completeError(StateError('worker $id exited with $code before ready:\n$_log'));
       }
-      _current?.complete(_Result(0, ['worker $id exited with $code'], _log.toString()));
-      _current = null;
+      while (_pending.isNotEmpty) {
+        _pending.removeFirst().complete(_Result(0, ['worker $id exited with $code'], _log.toString()));
+      }
       if (!_bye.isCompleted) {
         _bye.complete();
       }
@@ -2316,7 +2329,9 @@ class _Worker {
   final Process _process;
   final _ready = Completer<_Declared>();
   Completer<_Declared>? _redeclared;
-  Completer<_Result>? _current;
+
+  /// Results of the tests sent to the worker, in the order it runs them.
+  final Queue<Completer<_Result>> _pending = Queue();
   final _bye = Completer<void>();
   final _log = StringBuffer();
   final _vmServiceUri = Completer<Uri>();
@@ -2330,7 +2345,9 @@ class _Worker {
   /// Declared its tests, so it can run them.
   bool get isReady => _isReady;
 
-  bool get isIdle => _current == null && !_exited;
+  bool get isIdle => _pending.isEmpty && !_exited;
+
+  bool get hasExited => _exited;
 
   String get log => _log.toString();
 
@@ -2375,9 +2392,10 @@ class _Worker {
         }
       case 'RESULT':
         final map = payload as Map;
-        final current = _current;
-        _current = null;
-        current?.complete(
+        if (_pending.isEmpty) {
+          break;
+        }
+        _pending.removeFirst().complete(
           _Result(
             map['ms'] as int,
             (map['errors'] as List).cast<String>(),
@@ -2393,11 +2411,16 @@ class _Worker {
     }
   }
 
-  Future<_Result> run(int index) {
-    final completer = _current = Completer<_Result>();
+  Future<_Result> run(int index) => runBatch([index]).single;
+
+  /// Sends [indices] at once, which the worker runs one after another, so
+  /// tiny tests do not wait for a round trip each.
+  List<Future<_Result>> runBatch(List<int> indices) {
     _log.clear();
-    _process.stdin.writeln('RUN $index');
-    return completer.future;
+    final completers = [for (final _ in indices) Completer<_Result>()];
+    _pending.addAll(completers);
+    _process.stdin.write(indices.map((index) => 'RUN $index\n').join());
+    return [for (final completer in completers) completer.future];
   }
 
   Future<vm.VmService> _connect() async {
