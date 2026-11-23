@@ -29,7 +29,7 @@
 //          [--fresh-worker-per-test] [--check-static-state] [--verbose]
 //          [--total-shards=N --shard-index=I] [--test-randomize-ordering-seed=random|N]
 //          [--file-reporter=json:path] [--file-reporter=junit:path]
-//          [--coverage] [--coverage-path=coverage/lcov.info]
+//          [--coverage] [--coverage-path=coverage/lcov.info] [--isolate-files]
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi' show Abi;
@@ -620,6 +620,7 @@ class _Options {
     required this.seed,
     required this.fileReporters,
     required this.coveragePath,
+    required this.isolateFiles,
   });
 
   factory _Options.parse(List<String> args) {
@@ -671,6 +672,8 @@ class _Options {
       seed: seed,
       fileReporters: fileReporters,
       coveragePath: value('coverage-path') ?? (args.contains('--coverage') ? 'coverage/lcov.info' : null),
+      // Hot reload needs warm workers that outlive a file.
+      isolateFiles: args.contains('--isolate-files') && !watch,
       excludes: {...?value('exclude')?.split(',')},
       paths: () {
         final paths = args.where((it) => !it.startsWith('--')).toList();
@@ -713,6 +716,11 @@ class _Options {
 
   /// Where lcov coverage goes, null without `--coverage`.
   final String? coveragePath;
+
+  /// Each test file in a worker of its own, like `flutter test`, instead of
+  /// warm workers that run the tests of all files. Slower, for projects
+  /// whose tests rely on a fresh isolate per file.
+  final bool isolateFiles;
 
   String get dillSuffix => asserts ? '' : '_noasserts';
 }
@@ -1442,8 +1450,16 @@ class _WorkerPool {
     return declared.otherBinding;
   }
 
-  /// Starts more workers until there are [count].
+  /// How many tests or files run at the same time.
+  int slots = 1;
+
+  /// Starts more workers until there are [count]. With isolated files, a
+  /// worker starts per file instead.
   Future<void> grow(int count) async {
+    slots = count;
+    if (_options.isolateFiles) {
+      return;
+    }
     final added = await Future.wait([for (var i = _workers.length; i < count; i++) _spawn()]);
     await Future.wait(added.map((w) => w.ready));
     _workers.addAll(added);
@@ -1481,12 +1497,12 @@ class _WorkerPool {
       });
     }
     Duration expected(int index) => Duration(milliseconds: _history.timings[names[index]] ?? 0);
-    progress.queued(
-      _firstId,
-      queue.length,
-      queue.fold(Duration.zero, (sum, index) => sum + expected(index)),
-      _workers.length,
-    );
+    progress.queued(_firstId, queue.length, queue.fold(Duration.zero, (sum, index) => sum + expected(index)), slots);
+    if (_options.isolateFiles) {
+      final results = await _runIsolatedFiles(names, queue, progress, expected);
+      _remember(names, results);
+      return results;
+    }
     final results = <int, _Result>{};
     // The state of the worker right after a test failed in it, to compare
     // with a fresh worker in which the test passes.
@@ -1583,6 +1599,111 @@ class _WorkerPool {
         }
       }
     }
+    _remember(names, results);
+    return results;
+  }
+
+  /// Runs every test file in a worker of its own that only declares that
+  /// file, like `flutter test` runs each file in its own isolate. The worker
+  /// for the next file starts while one runs.
+  Future<Map<int, _Result>> _runIsolatedFiles(
+    List<String> names,
+    List<int> queue,
+    Progress progress,
+    Duration Function(int index) expected,
+  ) async {
+    // Files in the order of their first queued test, their tests in the
+    // order the file declares them.
+    final byFile = <String, List<int>>{};
+    for (final index in queue) {
+      byFile.putIfAbsent(_split(names[index]).$1, () => []).add(index);
+    }
+    for (final tests in byFile.values) {
+      tests.sort();
+    }
+    final files = byFile.keys.toList();
+    final results = <int, _Result>{};
+    final exits = <Future<void>>[];
+    var next = 0;
+    Future<_Worker> startFor(String file) => _Worker.start(_nextId++, _sdk, _dill, _options, {file});
+
+    Future<void> drive() async {
+      String? upcomingFile;
+      Future<_Worker>? upcoming;
+      while (true) {
+        final String file;
+        final Future<_Worker> starting;
+        if (upcoming != null) {
+          file = upcomingFile!;
+          starting = upcoming;
+          upcoming = null;
+        } else if (next < files.length) {
+          file = files[next++];
+          starting = startFor(file);
+        } else {
+          return;
+        }
+        if (next < files.length) {
+          upcomingFile = files[next++];
+          upcoming = startFor(upcomingFile);
+        }
+        final worker = await starting;
+        final Map<String, int> declared;
+        try {
+          final ready = await worker.ready;
+          declared = {for (final (i, test) in ready.tests.indexed) test.name: i};
+        } catch (error) {
+          for (final index in byFile[file]!) {
+            results[index] = _Result(0, ['$file failed to load: $error'], worker.log);
+          }
+          continue;
+        }
+        for (final index in byFile[file]!) {
+          final (testFile, name) = _split(names[index]);
+          progress.started(worker.id, testFile, name);
+          final local = declared[names[index]];
+          final _Result result;
+          if (local == null) {
+            result = _Result(0, ['not declared when its file ran alone'], null);
+          } else if (!worker.isIdle) {
+            result = _Result(0, ['the worker of $file exited'], worker.log);
+          } else {
+            result = await worker
+                .run(local)
+                .timeout(
+                  _hardTimeout,
+                  onTimeout: () =>
+                      _Result(_hardTimeout.inMilliseconds, ['hard timeout after $_hardTimeout'], worker.log),
+                );
+          }
+          results[index] = result;
+          progress.finished(
+            worker.id,
+            testFile,
+            name,
+            result.outcome,
+            Duration(milliseconds: result.ms),
+            pool: _firstId,
+            expected: expected(index),
+          );
+        }
+        if (_options.coveragePath != null && worker.isIdle) {
+          _finishedCoverage.add(await worker.coverage(_packageName()));
+        }
+        // tearDownAll runs on exit, while the next file already runs.
+        exits.add(worker.isIdle ? worker.exit() : Future.sync(worker.kill));
+      }
+    }
+
+    await Future.wait([for (var slot = 0; slot < slots; slot++) drive()]);
+    await Future.wait(exits);
+    return results;
+  }
+
+  /// Coverage of workers that already exited.
+  final List<vm.SourceReport> _finishedCoverage = [];
+
+  void _remember(List<String> names, Map<int, _Result> results) {
     _history.timings = {..._history.timings, for (final e in results.entries) names[e.key]: e.value.ms};
     // Not a test that only passed in a fresh worker: first in the queue, no
     // earlier test could leave state behind, and it would pass unnoticed.
@@ -1594,7 +1715,6 @@ class _WorkerPool {
       ..._history.failed.difference({for (final index in results.keys) names[index]}),
       ...failedNow,
     };
-    return results;
   }
 
   /// Reloads [delta] into every worker. False when a worker rejected it.
@@ -1615,8 +1735,8 @@ class _WorkerPool {
   ///
   /// shortcut: misses tests that ran in workers replaced after a crash or
   /// hang, upgrade by collecting before killing a worker.
-  Future<List<vm.SourceReport>> coverage(String package) {
-    return Future.wait(_workers.map((w) => w.coverage(package)));
+  Future<List<vm.SourceReport>> coverage(String package) async {
+    return [..._finishedCoverage, ...await Future.wait(_workers.map((w) => w.coverage(package)))];
   }
 
   final LibraryScope _scope = LibraryScope.project();
