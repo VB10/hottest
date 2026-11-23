@@ -620,7 +620,11 @@ String _packageName() {
 List<String> _ignoredStaticFields() {
   final file = File(_ignoreFile);
   final lines = file.existsSync() ? file.readAsLinesSync() : const <String>[];
-  return lines.map((it) => it.trim()).where((it) => it.isNotEmpty && !it.startsWith('#')).toList();
+  return [
+    // shuttle's own worker, which declares other files than a fresh one.
+    '$_outDir/',
+    ...lines.map((it) => it.trim()).where((it) => it.isNotEmpty && !it.startsWith('#')),
+  ];
 }
 
 /// The name of [field] as the report and the ignore file show it.
@@ -706,13 +710,13 @@ List<SharedTestVariable> _sharedTestVariablesOf(String path) {
 /// [shared] is the worker it failed in, right after it failed. [fresh] is a
 /// fresh worker right after it passed there.
 void _reportCandidates(String testName, _Result failure, StaticStateSnapshot? shared, StaticStateSnapshot? fresh) {
-  stdout.writeln('\n⚠ failed after other tests in a shared worker, passed in a fresh one: $testName');
-  // The fresh worker runs it while the others are done, on an idle CPU.
+  stdout
+    ..writeln('\n⚠ failed after other tests in a shared worker, passed in a fresh one: $testName')
+    // The fresh worker runs it while the others are done, on an idle CPU.
+    ..writeln('  The fresh worker ran it alone, on an idle CPU, without the load of the other workers.')
+    ..writeln('  It may depend on timing, on state earlier tests left behind, or both.');
   if (failure.errors.any((it) => it.contains('TimeoutException'))) {
-    stdout.writeln(
-      '  It timed out. The fresh worker ran it without the load of the other workers, '
-      'so it may depend on timing instead of, or as well as, state of earlier tests.',
-    );
+    stdout.writeln('  It timed out, which points to timing.');
   }
   if (shared != null && fresh != null) {
     final ignored = _ignoredStaticFields();
@@ -723,9 +727,11 @@ void _reportCandidates(String testName, _Result failure, StaticStateSnapshot? sh
     final own = differences.where((it) => _isOwn(it.field)).toList();
     final dependencies = differences.where((it) => !_isOwn(it.field)).toList();
     if (differences.isEmpty) {
-      stdout.writeln('  No static field differs between the two workers. The state hides deeper in an object graph.');
+      stdout.writeln('  No static field differs between the two workers: it is timing, or state deeper in an object graph.');
     } else {
-      stdout.writeln('  Static fields that differ in the worker it failed in, compared to the fresh one:');
+      stdout.writeln(
+        '  A hint for state: static fields that differ in the worker it failed in, compared to the fresh one:',
+      );
       _printChanges([...own, ...dependencies.take(10)]);
       if (dependencies.length > 10) {
         stdout.writeln('  and ${dependencies.length - 10} more fields of dependencies.');
