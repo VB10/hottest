@@ -28,6 +28,7 @@
 //          [--fresh-worker-per-test] [--check-static-state] [--verbose]
 //          [--total-shards=N --shard-index=I] [--test-randomize-ordering-seed=random|N]
 //          [--file-reporter=json:path] [--file-reporter=junit:path]
+//          [--coverage] [--coverage-path=coverage/lcov.info]
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi' show Abi;
@@ -35,6 +36,7 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:math';
 
+import 'package:robot_runner/src/coverage.dart';
 import 'package:robot_runner/src/shared_test_variables.dart';
 import 'package:robot_runner/src/static_state.dart';
 import 'package:robot_runner/src/test_report.dart';
@@ -105,6 +107,23 @@ Future<int> _runOnce(_Options options) async {
     _reportStaticState(await pool.staticStateChanges(), verbose: options.verbose);
     _reportSharedTestVariables(testFiles);
     phases['static state check'] = phase.elapsedMilliseconds;
+  }
+  final coveragePath = options.coveragePath;
+  if (coveragePath != null) {
+    phase = Stopwatch()..start();
+    final package = _packageName();
+    final coverage = LineCoverage();
+    for (final report in await pool.coverage(package)) {
+      // Like flutter test: the project's own lib, relative to the project.
+      coverage.add(
+        report,
+        (uri) => uri.startsWith('package:$package/') ? 'lib/${uri.split('/').skip(1).join('/')}' : null,
+      );
+    }
+    File(coveragePath)
+      ..parent.createSync(recursive: true)
+      ..writeAsStringSync(coverage.toLcov());
+    phases['coverage'] = phase.elapsedMilliseconds;
   }
   await pool.exit();
 
@@ -504,6 +523,7 @@ class _Options {
     required this.shardIndex,
     required this.seed,
     required this.fileReporters,
+    required this.coveragePath,
   });
 
   factory _Options.parse(List<String> args) {
@@ -555,6 +575,7 @@ class _Options {
       shardIndex: shardIndex,
       seed: seed,
       fileReporters: fileReporters,
+      coveragePath: value('coverage-path') ?? (args.contains('--coverage') ? 'coverage/lcov.info' : null),
       // robot_kit_test.dart mixes robotTest with testWidgets, which needs a
       // different binding than the one robotTest installs in the worker.
       excludes: {'test/robot/robot_kit_test.dart', ...?value('exclude')?.split(',')},
@@ -589,6 +610,9 @@ class _Options {
   final int? seed;
 
   final List<({String format, String path})> fileReporters;
+
+  /// Where lcov coverage goes, null without `--coverage`.
+  final String? coveragePath;
 
   String get dillSuffix => asserts ? '' : '_noasserts';
 }
@@ -1099,6 +1123,14 @@ class _WorkerPool {
     return [for (final it in declarations) it.name];
   }
 
+  /// Line coverage of the libraries of [package] in every worker.
+  ///
+  /// shortcut: misses tests that ran in workers replaced after a crash or
+  /// hang, upgrade by collecting before killing a worker.
+  Future<List<vm.SourceReport>> coverage(String package) {
+    return Future.wait(_workers.map((w) => w.coverage(package)));
+  }
+
   final LibraryScope _scope = LibraryScope.project();
   Future<StaticFieldIndex>? _staticFieldIndex;
   final Map<_Worker, StaticStateSnapshot> _baselines = {};
@@ -1292,6 +1324,17 @@ class _Worker {
       }
     }
     return true;
+  }
+
+  Future<vm.SourceReport> coverage(String package) async {
+    final service = await _connect();
+    return await service.getSourceReport(
+      await _isolateId(),
+      [vm.SourceReportKind.kCoverage],
+      reportLines: true,
+      forceCompile: true,
+      libraryFilters: ['package:$package/'],
+    );
   }
 
   Future<List<_Declaration>> redeclare() {
