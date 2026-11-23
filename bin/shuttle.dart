@@ -214,9 +214,9 @@ Future<int> _runOnce(_Options options) async {
       fingerprintFile.readAsStringSync() == fingerprint;
   phases['scan'] = phase.elapsedMilliseconds;
 
-  phase = Stopwatch()..start();
-  final assetsRebuilt = await _ensureTestAssets(sdk);
-  phases[assetsRebuilt ? 'bundle assets' : 'assets (cached)'] = phase.elapsedMilliseconds;
+  // The bundle is only read by the workers, so it builds while compiling.
+  final assetsPhase = Stopwatch()..start();
+  final assetsRebuilt = _ensureTestAssets(sdk).whenComplete(assetsPhase.stop);
 
   phase = Stopwatch()..start();
   var broken = const <String, String>{};
@@ -229,6 +229,11 @@ Future<int> _runOnce(_Options options) async {
     fingerprintFile.writeAsStringSync(_fingerprint(sourcesFile)!);
   }
   phases[upToDate ? 'compile (cached)' : 'compile'] = phase.elapsedMilliseconds;
+
+  phase = Stopwatch()..start();
+  final bundled = await assetsRebuilt;
+  phases[bundled ? 'assets (parallel)' : 'assets (cached)'] = assetsPhase.elapsedMilliseconds;
+  phases['wait for assets'] = phase.elapsedMilliseconds;
 
   phase = Stopwatch()..start();
   final pool = _Pools(sdk, dill, options);
