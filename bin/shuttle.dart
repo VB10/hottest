@@ -64,12 +64,12 @@ Future<void> main(List<String> args) async {
 
 Future<int> _runOnce(_Options options) async {
   final total = Stopwatch()..start();
-  final sdk = _FlutterSdk.locate();
+  final sdk = _Sdk.locate();
   final phases = <String, int>{};
 
   var phase = Stopwatch()..start();
   final testFiles = _testFiles(options);
-  final entry = await _writeEntry(testFiles);
+  final entry = await _writeEntry(testFiles, flutter: sdk.isFlutter);
   final dill = File('$_outDir/entry${options.dillSuffix}.dill');
   final fingerprintFile = File('${dill.path}.fingerprint');
   final sourcesFile = File('${dill.path}.sources');
@@ -167,9 +167,9 @@ Future<({String? filter, bool restart})> _watchSession(
   Stream<String> input,
   String? initialFilter,
 ) async {
-  final sdk = _FlutterSdk.locate();
+  final sdk = _Sdk.locate();
   final packages = _PackageConfig.load();
-  final entry = await _writeEntry(_testFiles(options));
+  final entry = await _writeEntry(_testFiles(options), flutter: sdk.isFlutter);
   final dill = File('$_outDir/watch.dill');
   if (await _ensureTestAssets(sdk)) {
     stdout.writeln('bundled assets');
@@ -661,28 +661,43 @@ class _Options {
   String get dillSuffix => asserts ? '' : '_noasserts';
 }
 
-class _FlutterSdk {
-  _FlutterSdk(this.root);
+/// The SDK the tests run on: Flutter's `flutter_tester` for a project that
+/// depends on `flutter_test`, the Dart VM otherwise.
+class _Sdk {
+  _Sdk.flutter(String root) : flutterRoot = root, dartSdk = '$root/bin/cache/dart-sdk';
 
-  /// The SDK the project's packages were resolved with, which `flutter pub
-  /// get` records in the package config, whether it came from puro, fvm or
-  /// the PATH. The `dart` on the PATH may belong to another SDK.
-  factory _FlutterSdk.locate() {
-    final config = File('.dart_tool/package_config.json');
-    if (config.existsSync()) {
-      final flutterRoot = (jsonDecode(config.readAsStringSync()) as Map)['flutterRoot'] as String?;
-      if (flutterRoot != null) {
-        return _FlutterSdk(_withoutSlash(Uri.parse(flutterRoot).toFilePath()));
-      }
+  _Sdk.dart(this.dartSdk) : flutterRoot = null;
+
+  /// For Flutter, the SDK the project's packages were resolved with, which
+  /// `flutter pub get` records in the package config, whether it came from
+  /// puro, fvm or the PATH. The `dart` on the PATH may belong to another
+  /// SDK. A Dart package runs on the SDK that runs shuttle.
+  factory _Sdk.locate() {
+    final file = File('.dart_tool/package_config.json');
+    if (!file.existsSync()) {
+      throw StateError('No .dart_tool/package_config.json, run pub get in the project first.');
     }
-    final flutterRoot = Platform.environment['FLUTTER_ROOT'];
+    final config = jsonDecode(file.readAsStringSync()) as Map;
+    final packages = (config['packages'] as List).cast<Map>();
+    if (!packages.any((it) => it['name'] == 'flutter_test')) {
+      return _Sdk.dart(File(Platform.resolvedExecutable).parent.parent.path);
+    }
+    final flutterRoot = config['flutterRoot'] as String?;
     if (flutterRoot != null) {
-      return _FlutterSdk(flutterRoot);
+      return _Sdk.flutter(_withoutSlash(Uri.parse(flutterRoot).toFilePath()));
+    }
+    final environmentRoot = Platform.environment['FLUTTER_ROOT'];
+    if (environmentRoot != null) {
+      return _Sdk.flutter(environmentRoot);
     }
     throw StateError('No Flutter SDK, run flutter pub get in the project first.');
   }
 
-  final String root;
+  /// Null for a Dart package.
+  final String? flutterRoot;
+  final String dartSdk;
+
+  bool get isFlutter => flutterRoot != null;
 
   static final _exe = Platform.isWindows ? '.exe' : '';
 
@@ -699,14 +714,17 @@ class _FlutterSdk {
     final abi => throw UnsupportedError('flutter_tester does not run on $abi'),
   };
 
-  String get flutter => '$root/bin/flutter${Platform.isWindows ? '.bat' : ''}';
-  String get cache => '$root/bin/cache';
-  String get engine => '$cache/artifacts/engine/$_host';
+  String get _flutter => flutterRoot ?? (throw StateError('Not a Flutter project'));
+
+  String get flutter => '$_flutter/bin/flutter${Platform.isWindows ? '.bat' : ''}';
+  String get engine => '$_flutter/bin/cache/artifacts/engine/$_host';
   String get tester => '$engine/flutter_tester$_exe';
   String get icu => '$engine/icudtl.dat';
-  String get aotRuntime => '$cache/dart-sdk/bin/dartaotruntime$_exe';
-  String get frontendServer => '$cache/dart-sdk/bin/snapshots/frontend_server_aot.dart.snapshot';
-  String get patchedSdk => '$cache/artifacts/engine/common/flutter_patched_sdk/';
+  String get patchedSdk => '$_flutter/bin/cache/artifacts/engine/common/flutter_patched_sdk/';
+  String get dart => '$dartSdk/bin/dart$_exe';
+  String get aotRuntime => '$dartSdk/bin/dartaotruntime$_exe';
+  String get frontendServer => '$dartSdk/bin/snapshots/frontend_server_aot.dart.snapshot';
+  String get vmPlatform => '$dartSdk/lib/_internal/vm_platform_strong.dill';
 }
 
 /// The test files to run, relative to the project.
@@ -733,9 +751,10 @@ List<String> _testFiles(_Options options) {
 /// Writes the entrypoint that imports [testFiles], next to the worker.
 ///
 /// Every file becomes a group named after its path, with a golden comparator
-/// relative to that file, as `flutter test` sets up per file. The worker
+/// relative to that file for Flutter, as `flutter test` sets up per file,
+/// and `test/flutter_test_config.dart` wraps them. The worker
 /// leaves out files of other workers, see `declareFile`.
-Future<File> _writeEntry(List<String> testFiles) async {
+Future<File> _writeEntry(List<String> testFiles, {required bool flutter}) async {
   Directory(_outDir).createSync(recursive: true);
   // The worker compiles with the project's packages, so the project needs no
   // dependency on this package.
@@ -743,11 +762,14 @@ Future<File> _writeEntry(List<String> testFiles) async {
   _writeIfChanged(File('$_outDir/worker.dart'), File.fromUri(worker!).readAsStringSync());
 
   final config = File('test/flutter_test_config.dart');
+  final hasConfig = flutter && config.existsSync();
   final buffer = StringBuffer()
     ..writeln('// GENERATED by shuttle')
-    ..writeln("import 'package:flutter_test/flutter_test.dart';")
     ..writeln("import 'worker.dart';");
-  if (config.existsSync()) {
+  if (flutter) {
+    buffer.writeln("import 'package:flutter_test/flutter_test.dart';");
+  }
+  if (hasConfig) {
     buffer.writeln("import '../../test/flutter_test_config.dart' as config;");
   }
   for (var i = 0; i < testFiles.length; i++) {
@@ -756,13 +778,15 @@ Future<File> _writeEntry(List<String> testFiles) async {
   buffer.writeln('Future<void> _main() async {');
   for (var i = 0; i < testFiles.length; i++) {
     final uri = File(testFiles[i]).absolute.uri;
+    buffer.writeln("  declareFile('${testFiles[i].substring('test/'.length)}', () {");
+    if (flutter) {
+      buffer.writeln("    setUp(() => goldenFileComparator = LocalFileComparator(Uri.parse('$uri')));");
+    }
     buffer
-      ..writeln("  declareFile('${testFiles[i].substring('test/'.length)}', () {")
-      ..writeln("    setUp(() => goldenFileComparator = LocalFileComparator(Uri.parse('$uri')));")
       ..writeln('    t$i.main();')
       ..writeln('  });');
   }
-  final testExecutable = config.existsSync() ? 'config.testExecutable' : '(main) => main()';
+  final testExecutable = hasConfig ? 'config.testExecutable' : '(main) => main()';
   buffer
     ..writeln('}')
     ..writeln('Future<void> main() => runWorker(_main, $testExecutable);');
@@ -850,7 +874,10 @@ String _assetFingerprint() {
 ///
 /// A trivial `flutter test` run bundles them exactly like for the tests:
 /// shaders for the tester, assets of dev dependencies included.
-Future<bool> _ensureTestAssets(_FlutterSdk sdk) async {
+Future<bool> _ensureTestAssets(_Sdk sdk) async {
+  if (!sdk.isFlutter) {
+    return false;
+  }
   final fingerprintFile = File('$_outDir/assets.fingerprint');
   final isUpToDate = fingerprintFile.existsSync() && fingerprintFile.readAsStringSync() == _assetFingerprint();
   if (isUpToDate) {
@@ -903,19 +930,26 @@ class _FrontendServer {
     _process.stderr.transform(utf8.decoder).listen(_output.write);
   }
 
-  static Future<_FrontendServer> start(_FlutterSdk sdk, File dill, _Options options) async {
+  static Future<_FrontendServer> start(_Sdk sdk, File dill, _Options options) async {
     final process = await Process.start(sdk.aotRuntime, [
       sdk.frontendServer,
-      '--sdk-root',
-      sdk.patchedSdk,
-      '--target=flutter',
+      if (sdk.isFlutter) ...[
+        '--sdk-root',
+        sdk.patchedSdk,
+        '--target=flutter',
+        '--track-widget-creation',
+      ] else ...[
+        '--sdk-root',
+        '${sdk.dartSdk}/lib/_internal/',
+        '--platform=${sdk.vmPlatform}',
+        '--target=vm',
+      ],
       '--incremental',
       // Lists every source it reads, so the runner can watch them.
       '--print-incremental-dependencies',
       '-Ddart.vm.profile=false',
       '-Ddart.vm.product=false',
       if (options.asserts) '--enable-asserts',
-      '--track-widget-creation',
       '--packages',
       '.dart_tool/package_config.json',
       '--output-dill',
@@ -1069,7 +1103,7 @@ class _History {
 class _Pools {
   _Pools(this._sdk, this._dill, this._options);
 
-  final _FlutterSdk _sdk;
+  final _Sdk _sdk;
   final File _dill;
   final _Options _options;
   final _History _history = _History();
@@ -1173,7 +1207,7 @@ class _WorkerPool {
   _WorkerPool(this._sdk, this._dill, this._options, this._history, {required this.files, required int firstId})
     : _nextId = firstId;
 
-  final _FlutterSdk _sdk;
+  final _Sdk _sdk;
   final File _dill;
   final _Options _options;
   final _History _history;
@@ -1405,7 +1439,22 @@ class _Worker {
     });
   }
 
-  static Future<_Worker> start(int id, _FlutterSdk sdk, File dill, _Options options, Set<String>? files) async {
+  static Future<_Worker> start(int id, _Sdk sdk, File dill, _Options options, Set<String>? files) async {
+    if (!sdk.isFlutter) {
+      final process = await Process.start(
+        sdk.dart,
+        [
+          '--enable-vm-service=0',
+          '--disable-service-auth-codes',
+          if (options.asserts) '--enable-asserts',
+          ...?options.dartFlags?.split(' ').where((it) => it.isNotEmpty),
+          '--packages=.dart_tool/package_config.json',
+          dill.path,
+        ],
+        environment: {if (files != null) 'SHUTTLE_FILES': files.join('\n')},
+      );
+      return _Worker._(id, process);
+    }
     final process = await Process.start(
       sdk.tester,
       [

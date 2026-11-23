@@ -1,6 +1,7 @@
 # shuttle
 
 Runs the tests of a Flutter project in warm `flutter_tester` workers instead of one process per file.
+A Dart package without `flutter_test` runs on warm Dart VM workers instead, with the Dart SDK that runs shuttle.
 
 - Compiles one entrypoint with all test files, only when a source changed, and incrementally.
 - Hands out single tests to warm workers, longest first, so one long file no longer sets the wall time.
