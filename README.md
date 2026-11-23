@@ -26,8 +26,32 @@ dart path/to/robot_runner/bin/robot_runner.dart --watch --name="navigates"
 dart path/to/robot_runner/bin/robot_runner.dart --check-static-state  # audit shared state
 ```
 
-Run `flutter test` once after changing assets, the runner reuses `build/unit_test_assets`.
-macOS only for now.
+The runner bundles the assets into `build/unit_test_assets` with a trivial `flutter test` run, only when `pubspec.yaml`, the lockfile or an asset changed.
+In `--watch`, a changed asset restarts compiler and workers, which rebundles it.
+
+It finds `flutter_tester` for macOS, Linux and Windows hosts.
+Linux and Windows are not tested yet.
+
+## CI
+
+The flags follow `flutter test` and `dart test`:
+
+```bash
+dart path/to/robot_runner/bin/robot_runner.dart \
+  --total-shards=4 --shard-index=0 \
+  --test-randomize-ordering-seed=random \
+  --file-reporter=json:build/reports/robot.json \
+  --file-reporter=junit:build/reports/robot.xml \
+  --coverage
+```
+
+- `--total-shards` and `--shard-index` split the selected tests round-robin, so every shard gets a similar mix.
+- `--test-randomize-ordering-seed` shuffles the order instead of running the longest tests first, and prints the seed to rerun the same order.
+- `--file-reporter=json:<path>` writes the event protocol of `dart test --reporter json`, with the line of every test.
+  `--file-reporter=junit:<path>` writes JUnit XML.
+  Both list a failure with its output.
+- `--coverage` writes the line coverage of the project's `lib/` to `coverage/lcov.info`, `--coverage-path` elsewhere.
+  It is collected from every worker before it exits.
 
 ## Tests that depend on other tests
 
