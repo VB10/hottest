@@ -658,16 +658,22 @@ class _Options {
 class _FlutterSdk {
   _FlutterSdk(this.root);
 
+  /// The SDK the project's packages were resolved with, which `flutter pub
+  /// get` records in the package config, whether it came from puro, fvm or
+  /// the PATH. The `dart` on the PATH may belong to another SDK.
   factory _FlutterSdk.locate() {
+    final config = File('.dart_tool/package_config.json');
+    if (config.existsSync()) {
+      final flutterRoot = (jsonDecode(config.readAsStringSync()) as Map)['flutterRoot'] as String?;
+      if (flutterRoot != null) {
+        return _FlutterSdk(_withoutSlash(Uri.parse(flutterRoot).toFilePath()));
+      }
+    }
     final flutterRoot = Platform.environment['FLUTTER_ROOT'];
     if (flutterRoot != null) {
       return _FlutterSdk(flutterRoot);
     }
-    // puro pins the project's Flutter version in .puro.json.
-    final env = (jsonDecode(File('.puro.json').readAsStringSync()) as Map)['env'] as String;
-    final environment = Platform.environment;
-    final puro = environment['PURO_ROOT'] ?? '${environment['HOME'] ?? environment['USERPROFILE']}/.puro';
-    return _FlutterSdk('$puro/envs/$env/flutter');
+    throw StateError('No Flutter SDK, run flutter pub get in the project first.');
   }
 
   final String root;
