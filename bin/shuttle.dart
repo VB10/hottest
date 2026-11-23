@@ -283,7 +283,7 @@ Future<int> _runOnce(_Options options) async {
       skipped: skipped,
       flaky: flaky,
       took: total.elapsed,
-      workers: options.workers,
+      workers: pool.workersUsed,
       color: isInteractive,
     ),
   );
@@ -362,7 +362,7 @@ Future<({String? filter, bool restart})> _watchSession(
       skipped: skipped,
       flaky: flaky,
       took: stopwatch.elapsed,
-      workers: options.workers,
+      workers: pool.workersUsed,
       color: isInteractiveTerminal(),
     );
     stdout.writeln('$summary  (filter: ${filter ?? 'all'})');
@@ -1524,6 +1524,10 @@ class _Pools {
 
   List<String> get _names => [for (final it in declarations) it.name];
 
+  /// The workers that ran tests, fewer than --workers when the ramp up was
+  /// faster than the suite.
+  int get workersUsed => _pools.fold(0, (sum, it) => sum + (_options.isolateFiles ? it.slots : it.workerCount));
+
   /// Starts a worker that declares all files. The files it leaves out for
   /// their binding go to a next pool, until every file has one. Then the
   /// workers are split by the number of tests.
@@ -1564,7 +1568,7 @@ class _Pools {
     final results = <int, _Result>{};
     var offset = 0;
     final runs = <Future<void>>[];
-    final progress = createProgress(workers: _pools.fold(0, (sum, it) => sum + it.workerCount));
+    final progress = createProgress(workers: _pools.fold(0, (sum, it) => sum + it.slots));
     // Reports that would break the live view wait until it ends.
     final reports = <void Function()>[];
     for (final pool in _pools) {
@@ -1648,7 +1652,7 @@ class _WorkerPool {
 
   /// Starts one worker and returns the files it left out for their binding.
   Future<List<String>> start() async {
-    final worker = await _spawn();
+    final worker = await _spawn(locate: true);
     _workers.add(worker);
     final declared = await worker.ready;
     declarations = declared.tests;
@@ -1665,11 +1669,10 @@ class _WorkerPool {
     if (_options.isolateFiles) {
       return;
     }
-    final added = await Future.wait([for (var i = _workers.length; i < count; i++) _spawn()]);
-    _workers.addAll(added);
-    // Tests start on the first worker, the others join once they are ready.
-    // A small suite is done before they are.
+    // Without the static state check, runAll ramps the workers up one by one.
     if (_options.checkStaticState) {
+      final added = await Future.wait([for (var i = _workers.length; i < count; i++) _spawn()]);
+      _workers.addAll(added);
       await Future.wait(added.map((w) => w.ready));
       final index = await _staticFields(_workers.first);
       final snapshots = await Future.wait(_workers.map((w) => w.captureStaticState(index)));
@@ -1677,7 +1680,10 @@ class _WorkerPool {
     }
   }
 
-  Future<_Worker> _spawn() => _Worker.start(_nextId++, _sdk, _dill, _options, files);
+  /// Only a worker that [locate]s reports where its tests are declared,
+  /// which takes most of its start.
+  Future<_Worker> _spawn({bool locate = false}) =>
+      _Worker.start(_nextId++, _sdk, _dill, _options, files, locate: locate);
 
   Future<Map<int, _Result>> runAll(
     List<String> names,
@@ -1719,7 +1725,25 @@ class _WorkerPool {
     if (queue.isEmpty) {
       drained.complete();
     }
-    Future<void> drive(int slot) async {
+    final drives = <Future<void>>[];
+    late Future<void> Function(int slot) drive;
+    // Each worker starts one more worker on its first and second test, so
+    // the workers grow 1, 3, 7, 15 while tests are left, and a small suite
+    // never boots workers it has no tests for.
+    void rampUp() {
+      if (_workers.length >= slots || next >= queue.length) {
+        return;
+      }
+      final slot = _workers.length;
+      drives.add(
+        _spawn().then((worker) {
+          _workers.add(worker);
+          return drive(slot);
+        }),
+      );
+    }
+
+    drive = (int slot) async {
       final starting = _workers[slot];
       if (!starting.isReady) {
         try {
@@ -1729,11 +1753,16 @@ class _WorkerPool {
           return;
         }
       }
+      var rampUps = 2;
       while (next < queue.length) {
         if (next == queue.length - 1) {
           drained.complete();
         }
         final index = queue[next++];
+        if (rampUps > 0) {
+          rampUps--;
+          rampUp();
+        }
         final worker = _workers[slot];
         final (file, name) = _split(names[index]);
         progress.started(worker.id, file, name);
@@ -1767,9 +1796,13 @@ class _WorkerPool {
           await replacement.ready;
         }
       }
-    }
+    };
 
-    await Future.wait([for (var slot = 0; slot < _workers.length; slot++) drive(slot)]);
+    drives.addAll([for (var slot = 0; slot < _workers.length; slot++) drive(slot)]);
+    // Ramping up adds drives while they run.
+    for (var i = 0; i < drives.length; i++) {
+      await drives[i];
+    }
     if (_options.watch) {
       // Reloads and reruns go to every worker.
       await Future.wait(_workers.map((w) => w.ready));
@@ -2025,7 +2058,14 @@ class _Worker {
     });
   }
 
-  static Future<_Worker> start(int id, _Sdk sdk, File dill, _Options options, Set<String>? files) async {
+  static Future<_Worker> start(
+    int id,
+    _Sdk sdk,
+    File dill,
+    _Options options,
+    Set<String>? files, {
+    bool locate = false,
+  }) async {
     if (!sdk.isFlutter) {
       final process = await Process.start(
         sdk.dart,
@@ -2037,7 +2077,7 @@ class _Worker {
           '--packages=$_packageConfigPath',
           dill.path,
         ],
-        environment: {if (files != null) 'SHUTTLE_FILES': files.join('\n')},
+        environment: {if (files != null) 'SHUTTLE_FILES': files.join('\n'), if (!locate) 'SHUTTLE_LOCATE': 'false'},
       );
       return _Worker._(id, process);
     }
@@ -2066,6 +2106,7 @@ class _Worker {
         'APP_NAME': _packageName(),
         'UNIT_TEST_ASSETS': _testAssets,
         if (files != null) 'SHUTTLE_FILES': files.join('\n'),
+        if (!locate) 'SHUTTLE_LOCATE': 'false',
       },
     );
     return _Worker._(id, process);

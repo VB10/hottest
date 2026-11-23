@@ -91,10 +91,15 @@ Future<void> _runWorker(
 ) async {
   final tests = <({Test test, List<Group> groups})>[];
 
+  // Only the first worker of a pool reports where the tests are, the runner
+  // takes the declarations from it. Collecting a trace for every test makes
+  // up most of a worker's start.
+  var locate = Platform.environment['SHUTTLE_LOCATE'] != 'false';
+
   // Called again after a hot reload, so the tests run the reloaded code.
   Future<Suite> declare() async {
     // The traces locate each test in its file for the reports.
-    final declarer = Declarer(collectTraces: true);
+    final declarer = Declarer(collectTraces: locate);
     _otherBinding.clear();
     await declarer.declare(() => testExecutable(testMain));
     final suite = Suite(declarer.build(), SuitePlatform(Runtime.vm));
@@ -147,7 +152,10 @@ Future<void> _runWorker(
   }
 
   send('READY', {
-    'tests': [for (final t in tests) _describe(t.test)],
+    'tests': [
+      for (final t in tests)
+        if (locate) _describe(t.test) else {'name': t.test.name},
+    ],
     'otherBinding': _otherBinding.toList(),
   });
 
@@ -156,6 +164,8 @@ Future<void> _runWorker(
       break;
     }
     if (line == 'REDECLARE') {
+      // Any worker can be the first after a replacement.
+      locate = true;
       suite = await declare();
       setUpAllDone.clear();
       send('READY', {
