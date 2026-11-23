@@ -54,6 +54,29 @@ const _hardTimeout = Duration(seconds: 90);
 const _maxReplays = 20;
 const _ignoreFile = 'test/static_state_ignore.txt';
 
+/// The package config, here or at the root of a pub workspace.
+final String _packageConfigPath = _findUp('.dart_tool/package_config.json');
+
+/// The lockfile, here or at the root of a pub workspace.
+final String _lockfilePath = _findUp('pubspec.lock');
+
+/// [path] in the current directory or the closest directory above that has
+/// it, relative to the current directory. [path] when none has it.
+String _findUp(String path) {
+  var directory = Directory.current;
+  while (true) {
+    final candidate = File('${directory.path}/$path');
+    if (candidate.existsSync()) {
+      return directory.path == Directory.current.path ? path : candidate.path;
+    }
+    final parent = directory.parent;
+    if (parent.path == directory.path) {
+      return path;
+    }
+    directory = parent;
+  }
+}
+
 Future<void> main(List<String> args) async {
   final options = _Options.parse(args);
   if (options.watch) {
@@ -349,8 +372,8 @@ Future<({String? filter, bool restart})> _watchSession(
   }
 
   subscriptions
-    ..add(Directory.current.watch().listen(onDependencies))
-    ..add(Directory('.dart_tool').watch().listen(onDependencies))
+    ..add(File(_lockfilePath).parent.watch().listen(onDependencies))
+    ..add(File(_packageConfigPath).parent.watch().listen(onDependencies))
     ..add(
       input.listen((line) {
         if (line == 'q') {
@@ -385,7 +408,7 @@ class _PackageConfig {
   _PackageConfig(this._packages);
 
   factory _PackageConfig.load() {
-    final file = File('.dart_tool/package_config.json');
+    final file = File(_packageConfigPath);
     final json = jsonDecode(file.readAsStringSync()) as Map;
     final packages = [
       for (final package in (json['packages'] as List).cast<Map>())
@@ -703,9 +726,9 @@ class _Sdk {
   /// puro, fvm or the PATH. The `dart` on the PATH may belong to another
   /// SDK. A Dart package runs on the SDK that runs shuttle.
   factory _Sdk.locate() {
-    final file = File('.dart_tool/package_config.json');
+    final file = File(_packageConfigPath);
     if (!file.existsSync()) {
-      throw StateError('No .dart_tool/package_config.json, run pub get in the project first.');
+      throw StateError('No .dart_tool/package_config.json here or above, run pub get in the project first.');
     }
     final config = jsonDecode(file.readAsStringSync()) as Map;
     final packages = (config['packages'] as List).cast<Map>();
@@ -843,7 +866,7 @@ String? _fingerprint(File sourcesFile) {
   if (!sourcesFile.existsSync()) {
     return null;
   }
-  final paths = [...sourcesFile.readAsLinesSync(), 'pubspec.lock', '.dart_tool/package_config.json'];
+  final paths = [...sourcesFile.readAsLinesSync(), _lockfilePath, _packageConfigPath];
   final inputs = [
     for (final path in paths)
       if (path.isNotEmpty) '$path:${_stamp(File(path))}',
@@ -893,7 +916,7 @@ String? _projectAsset(String bundled) {
 String _assetFingerprint() {
   final assets = _assetSources();
   return [
-    for (final path in ['pubspec.yaml', 'pubspec.lock', ...assets]) '$path:${_stamp(File(path))}',
+    for (final path in ['pubspec.yaml', _lockfilePath, ...assets]) '$path:${_stamp(File(path))}',
     for (final directory in assets.map((it) => File(it).parent.path).toSet())
       '$directory/:${Directory(directory).statSync().modified.microsecondsSinceEpoch}',
   ].join('\n');
@@ -981,7 +1004,7 @@ class _FrontendServer {
       '-Ddart.vm.product=false',
       if (options.asserts) '--enable-asserts',
       '--packages',
-      '.dart_tool/package_config.json',
+      _packageConfigPath,
       '--output-dill',
       dill.path,
       if (dill.existsSync()) ...['--initialize-from-dill', dill.path],
@@ -1527,7 +1550,7 @@ class _Worker {
           '--disable-service-auth-codes',
           if (options.asserts) '--enable-asserts',
           ...?options.dartFlags?.split(' ').where((it) => it.isNotEmpty),
-          '--packages=.dart_tool/package_config.json',
+          '--packages=$_packageConfigPath',
           dill.path,
         ],
         environment: {if (files != null) 'SHUTTLE_FILES': files.join('\n')},
@@ -1550,7 +1573,7 @@ class _Worker {
         '--use-test-fonts',
         '--disable-asset-fonts',
         if (options.dartFlags != null) '--dart-flags=${options.dartFlags}',
-        '--packages=.dart_tool/package_config.json',
+        '--packages=$_packageConfigPath',
         '--flutter-assets-dir=$_testAssets',
         dill.path,
       ],
