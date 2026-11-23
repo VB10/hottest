@@ -746,6 +746,11 @@ class _Options {
       sdk: value('sdk'),
       excludes: {...?value('exclude')?.split(',')},
       paths: () {
+        for (final arg in args) {
+          if (arg.startsWith('-') && !arg.startsWith('--')) {
+            throw _UsageException('Unknown option $arg, shuttle only takes long options like --name=');
+          }
+        }
         final paths = args.where((it) => !it.startsWith('--')).toList();
         return paths.isEmpty ? const ['test'] : paths;
       }(),
@@ -859,6 +864,16 @@ class _Sdk {
 
   /// The SDK [requested] names: a Flutter or Dart SDK directory, a
   /// `flutter` or `dart` executable, or a command like `puro flutter`.
+  static String? _onPath(String name) {
+    for (final directory in (Platform.environment['PATH'] ?? '').split(':')) {
+      final candidate = File('$directory/$name');
+      if (directory.isNotEmpty && candidate.existsSync()) {
+        return candidate.path;
+      }
+    }
+    return null;
+  }
+
   static String? _flutterRootOf(String versionOutput) {
     final Object? machine;
     try {
@@ -872,7 +887,22 @@ class _Sdk {
     return machine['flutterRoot'] as String?;
   }
 
+  /// Reads [requested] like a shell does: with a `/` it is a path, a bare
+  /// word is a command on PATH. A bare word that also names a file or folder
+  /// here, like `flutter` or `.flutter`, is refused as ambiguous.
   factory _Sdk._resolve(String requested) {
+    final words = requested.split(' ').where((it) => it.isNotEmpty).toList();
+    final exists = FileSystemEntity.typeSync(requested) != FileSystemEntityType.notFound;
+    final onPath = words.first.contains('/') ? null : _onPath(words.first);
+    if (exists && onPath != null) {
+      throw _UsageException(
+        '--sdk=$requested is both ./$requested here and $onPath on PATH. '
+        'Write ./$requested for the one here, or $onPath for the command.',
+      );
+    }
+    if (!exists && onPath == null && !File(words.first).existsSync()) {
+      throw _UsageException('--sdk=$requested is no folder, file or command on PATH');
+    }
     final directory = Directory(requested);
     if (directory.existsSync()) {
       if (File('${directory.path}/bin/flutter').existsSync()) {
@@ -883,18 +913,15 @@ class _Sdk {
       }
       throw _UsageException('--sdk=$requested is neither a Flutter nor a Dart SDK');
     }
-    final binary = File(requested);
     // bin/flutter and bin/dart of a Flutter SDK. Its dart can be a link out
     // of the SDK, as with puro, so the probe below would miss the root.
-    if (File('${binary.parent.path}/flutter').existsSync()) {
-      return _Sdk.flutter(binary.absolute.parent.parent.path);
+    final binary = File(exists ? requested : onPath ?? words.first);
+    if (words.length == 1) {
+      if (File('${binary.parent.path}/flutter').existsSync()) {
+        return _Sdk.flutter(binary.absolute.parent.parent.path);
+      }
     }
-    final command = [requested];
-    if (!binary.existsSync()) {
-      command
-        ..clear()
-        ..addAll(requested.split(' ').where((it) => it.isNotEmpty));
-    }
+    final command = exists ? [requested] : words;
     // flutter reports its root, behind any wrapper like puro. dart prints
     // its version as text.
     final ProcessResult version;
@@ -981,7 +1008,7 @@ List<String> _testFiles(_Options options) {
   for (final path in options.paths) {
     final normalized = path.endsWith('/') ? path.substring(0, path.length - 1) : path;
     if (!normalized.startsWith('test/') && normalized != 'test') {
-      throw ArgumentError('$path is not in test/');
+      throw _UsageException('$path is not in test/');
     }
     if (File(normalized).existsSync()) {
       files.add(normalized);
