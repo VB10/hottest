@@ -143,41 +143,6 @@ void main() {
     expect(scheduler.setUpMs, {'a_test.dart': 300});
   });
 
-  test('keeps files that expect the test font off workers that loaded fonts', () {
-    final scheduler = FileScheduler(
-      {
-        'fonts_test.dart': [0, 1],
-        'plain_test.dart': [2, 3],
-        'more_fonts_test.dart': [4],
-      },
-      expectedMs: (_) => 100,
-      fontFiles: {'fonts_test.dart', 'more_fonts_test.dart'},
-      workers: 2,
-    );
-    // Files without fonts first.
-    expect(scheduler.next(1), 2);
-    expect(scheduler.next(2), 0);
-    expect(scheduler.next(2), 1);
-    // Worker 2 loaded fonts, it may only take files that load them too.
-    expect(scheduler.next(2), 4);
-    expect(scheduler.next(2), isNull);
-    expect(scheduler.next(1), 3);
-  });
-
-  test('a worker that loaded fonts restarts for files that expect the test font', () {
-    final scheduler = FileScheduler(
-      {
-        'fonts_test.dart': [0],
-        'plain_test.dart': [1],
-      },
-      expectedMs: (_) => 100,
-      fontFiles: {'fonts_test.dart'},
-    );
-    expect(scheduler.next(1), 1);
-    expect(scheduler.next(2), 0);
-    expect(scheduler.needsRestart(2), isFalse);
-  });
-
   test('never shares an ordered file', () {
     final scheduler = FileScheduler(
       {

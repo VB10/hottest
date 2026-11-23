@@ -1091,47 +1091,6 @@ final Map<String, String>? _testConfigEnvironment = () {
 }();
 
 /// The test files to run, relative to the project.
-/// The [testFiles], relative to `test/`, that load real fonts, themselves or
-/// through a file they import from the project.
-Set<String> _fontLoadingFiles(Set<String> testFiles) {
-  final loadsFonts = RegExp(r'\b(loadAppFonts|loadFontFromList|FontLoader)\s*\(');
-  final importPattern = RegExp(r'''^\s*(?:import|export)\s+['"]([^'"]+)['"]''', multiLine: true);
-  final cache = <String, bool>{};
-
-  bool loads(String path, Set<String> visiting) {
-    final known = cache[path];
-    if (known != null) {
-      return known;
-    }
-    final file = File(path);
-    if (!visiting.add(path) || !file.existsSync()) {
-      return false;
-    }
-    final source = file.readAsStringSync();
-    var result = loadsFonts.hasMatch(source);
-    if (!result) {
-      for (final match in importPattern.allMatches(source)) {
-        final uri = match.group(1)!;
-        // Only the project's own files: a package loads fonts when a test
-        // calls it, which that test's file shows.
-        if (uri.contains(':')) {
-          continue;
-        }
-        if (loads(file.parent.uri.resolve(uri).toFilePath(), visiting)) {
-          result = true;
-          break;
-        }
-      }
-    }
-    return cache[path] = result;
-  }
-
-  return {
-    for (final file in testFiles)
-      if (loads(File('test/$file').absolute.path, {})) file,
-  };
-}
-
 List<String> _testFiles(_Options options) {
   final files = <String>{};
   for (final path in options.paths) {
@@ -2046,9 +2005,6 @@ class _WorkerPool {
       ordered: _history.ordered.keys.toSet(),
       workers: slots,
       setUpMs: _history.setUpMs,
-      // Fonts a test loads stay in the engine for the rest of the process
-      // and change the layout of later tests that expect the test font.
-      fontFiles: _fontLoadingFiles(byFile.keys.toSet()),
     );
     for (final MapEntry(key: file, value: entry) in _history.ordered.entries) {
       if (byFile.containsKey(file)) {
@@ -2090,15 +2046,6 @@ class _WorkerPool {
         final worker = _workers[slot];
         final batch = scheduler.nextBatch(slot, maxCount: _options.freshWorkerPerTest ? 1 : 100);
         if (batch.isEmpty) {
-          if (scheduler.needsRestart(slot)) {
-            // Its fonts would change the layout of the files left, a new
-            // process starts with the test font.
-            await (worker.isIdle ? worker.exit() : Future.sync(worker.kill));
-            final replacement = _workers[slot] = await _spawn();
-            scheduler.restarted(slot);
-            await replacement.ready;
-            continue;
-          }
           // Every file is claimed and none is worth sharing yet.
           await scheduler.changed;
           continue;
@@ -2151,7 +2098,6 @@ class _WorkerPool {
           // An idle one exits, so its tearDownAll cleans up.
           await (worker.isIdle ? worker.exit() : Future.sync(worker.kill));
           final replacement = _workers[slot] = await _spawn();
-          scheduler.restarted(slot);
           await replacement.ready;
         }
       }
