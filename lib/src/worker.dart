@@ -7,6 +7,7 @@ import 'dart:io';
 // export Declarer, Group and Test yet.
 import 'package:test_api/src/backend/declarer.dart';
 import 'package:test_api/src/backend/group.dart';
+import 'package:test_api/src/backend/metadata.dart';
 import 'package:test_api/src/backend/operating_system.dart';
 import 'package:test_api/src/backend/runtime.dart';
 import 'package:test_api/src/backend/suite.dart';
@@ -87,46 +88,76 @@ class _RealHttp extends HttpOverrides {}
 /// Whether this worker declares the test file at [path].
 bool ownsFile(String path) => _ownFiles?.contains(path) ?? true;
 
+// Only the first worker of a pool reports where the tests are, the runner
+// takes the declarations from it. Collecting a trace for every test makes
+// up most of a worker's start.
+var _locate = Platform.environment['SHUTTLE_LOCATE'] != 'false';
+
+/// The root group of every declared file.
+final List<Group> _fileGroups = [];
+
+/// The path of every declared file, by its index in the file's tag.
+final List<String> _filePaths = [];
+
+/// Marks every group and test of a file with its index. The suite copies the
+/// groups when it filters them for the platform, a tag survives that. Tags
+/// have to be identifiers, so they can't hold the path itself.
+const _fileTag = 'shuttleFile';
+
+/// The test file of a test in [groups], the suite's root group first.
+String? _fileOf(List<Group> groups) {
+  final tags = groups.elementAtOrNull(1)?.metadata.tags ?? const <String>{};
+  final tag = tags.where((it) => it.startsWith(_fileTag)).firstOrNull;
+  if (tag == null) {
+    return null;
+  }
+  return _filePaths[int.parse(tag.substring(_fileTag.length))];
+}
+
 /// Declares the tests of the test file at [path] in a group named after it.
+///
+/// Every file gets a declarer of its own, as with dart test, so its main can
+/// be async and declare tests after an await, and a flutter_test_config's
+/// setUp only applies to the file it wraps.
 ///
 /// A worker has one test binding, the first file that installs one decides.
 /// A file that installs another one is left out and reported to the runner.
 ///
 /// [testOn] is the platform selector of the file's `@TestOn` annotation.
-void declareFile(String path, void Function() declare, {String? testOn}) {
+Future<void> declareFile(String path, Future<void> Function() declare, {String? testOn}) async {
   if (!ownsFile(path)) {
     return;
   }
-  Declarer.current!.group(path, () {
-    try {
-      declare();
-    } on Object catch (error) {
-      if (!'$error'.contains('Binding is already initialized')) {
-        rethrow;
-      }
-      _otherBinding.add(path);
+  final declarer = Declarer(
+    collectTraces: _locate,
+    metadata: Metadata.parse(testOn: testOn, tags: ['$_fileTag${_filePaths.length}']),
+  );
+  try {
+    await declarer.declare(declare);
+  } on Object catch (error) {
+    if (!'$error'.contains('Binding is already initialized')) {
+      rethrow;
     }
-  }, testOn: testOn);
+    _otherBinding.add(path);
+    return;
+  }
+  _filePaths.add(path);
+  _fileGroups.add(declarer.build());
 }
 
 Future<void> _runWorker(
   Future<void> Function() testMain,
   Future<void> Function(Future<void> Function() testMain) testExecutable,
 ) async {
-  final tests = <({Test test, List<Group> groups})>[];
-
-  // Only the first worker of a pool reports where the tests are, the runner
-  // takes the declarations from it. Collecting a trace for every test makes
-  // up most of a worker's start.
-  var locate = Platform.environment['SHUTTLE_LOCATE'] != 'false';
+  final tests = <({Test test, List<Group> groups, String name})>[];
 
   // Called again after a hot reload, so the tests run the reloaded code.
   Future<Suite> declare() async {
-    // The traces locate each test in its file for the reports.
-    final declarer = Declarer(collectTraces: locate);
     _otherBinding.clear();
-    await declarer.declare(() => testExecutable(testMain));
-    final suite = Suite(declarer.build(), SuitePlatform(Runtime.vm));
+    _fileGroups.clear();
+    _filePaths.clear();
+    await testExecutable(testMain);
+    final suite = Suite(Group.root(List.of(_fileGroups)), SuitePlatform(Runtime.vm));
     tests.clear();
     void collect(Group group, List<Group> parents) {
       final groups = [...parents, group];
@@ -139,7 +170,8 @@ Future<void> _runWorker(
           continue;
         }
         // groups[1] is the group of the file, see declareFile.
-        if (_otherBinding.contains(groups.elementAtOrNull(1)?.name)) {
+        final file = _fileOf(groups);
+        if (_otherBinding.contains(file)) {
           continue;
         }
         if (!entry.metadata.testOn.evaluate(_platform)) {
@@ -147,12 +179,12 @@ Future<void> _runWorker(
         }
         // testWidgets declares its tests with the binding's fixed timeout,
         // a plain test scales the default one.
-        final file = groups.elementAtOrNull(1)?.name;
         final hasFixedTimeout = entry.metadata.timeout.scaleFactor == null;
         if (file != null && hasFixedTimeout) {
           _bindingFiles.add(file);
         }
-        tests.add((test: entry, groups: groups));
+        // Each file declares its tests without its path, which leads the name.
+        tests.add((test: entry, groups: groups, name: '$file ${entry.name}'));
       }
     }
 
@@ -179,7 +211,7 @@ Future<void> _runWorker(
   }
 
   Future<List<String>> runLive(Test test, List<Group> groups, StringBuffer output) async {
-    final file = groups.elementAtOrNull(1)?.name;
+    final file = _fileOf(groups);
     // The binding mocks HTTP for every file once it is installed.
     final isMocked = HttpOverrides.current != null;
     if (isMocked && file != null) {
@@ -197,7 +229,7 @@ Future<void> _runWorker(
   send('READY', {
     'tests': [
       for (final t in tests)
-        if (locate) _describe(t.test) else {'name': t.test.name},
+        if (_locate) _describe(t.test, t.name) else {'name': t.name},
     ],
     'otherBinding': _otherBinding.toList(),
   });
@@ -208,11 +240,11 @@ Future<void> _runWorker(
     }
     if (line == 'REDECLARE') {
       // Any worker can be the first after a replacement.
-      locate = true;
+      _locate = true;
       suite = await declare();
       setUpAllDone.clear();
       send('READY', {
-        'tests': [for (final t in tests) _describe(t.test)],
+        'tests': [for (final t in tests) _describe(t.test, t.name)],
         'otherBinding': _otherBinding.toList(),
       });
       continue;
@@ -221,7 +253,7 @@ Future<void> _runWorker(
       continue;
     }
     final index = int.parse(line.substring(4));
-    final (:test, :groups) = tests[index];
+    final (:test, :groups, name: _) = tests[index];
     if (test.metadata.skip) {
       send('RESULT', {'index': index, 'ms': 0, 'errors': const <String>[], 'skipped': true});
       continue;
@@ -264,17 +296,16 @@ Future<void> _runWorker(
   exit(0);
 }
 
-/// The name of [test] and where its file declares it.
+/// The [name] of [test] and where its file declares it.
 ///
-/// The entrypoint wraps every file in a group named after its path, so the
-/// file is the first word of the name. The declaration is the first frame
-/// of the declaring stack trace in that file.
-Map<String, Object?> _describe(Test test) {
-  final file = test.name.split(' ').first;
+/// The file is the first word of the name. The declaration is the first
+/// frame of the declaring stack trace in that file.
+Map<String, Object?> _describe(Test test, String name) {
+  final file = name.split(' ').first;
   final frames = test.trace?.frames ?? const [];
   final declaration = frames.where((it) => it.uri.path.endsWith('/test/$file')).firstOrNull;
   return {
-    'name': test.name,
+    'name': name,
     if (declaration != null) ...{
       'url': declaration.uri.toString(),
       'line': declaration.line,

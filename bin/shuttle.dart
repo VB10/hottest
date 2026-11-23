@@ -1079,31 +1079,31 @@ Future<File> _writeEntry(List<String> testFiles, {required _Sdk sdk}) async {
     final name = file.substring('test/'.length);
     final config = configs[file];
     final execute = config == null ? '(main) async => main()' : '${configAliases[config]}.testExecutable';
-    buffer.writeln("  if (ownsFile('$name')) {");
+    // The file's declarer wraps the config too, so the config's setUp only
+    // applies to this file, as in its own isolate.
+    buffer.writeln("  await declareFile('$name', () async {");
     if (flutter) {
       buffer.writeln("    goldenFileComparator = LocalFileComparator(Uri.parse('${File(file).absolute.uri}'));");
     }
-    buffer
-      ..writeln('    await ($execute)(() async {')
-      ..writeln("      declareFile('$name', () {");
+    buffer.writeln('    await ($execute)(() async {');
     if (flutter) {
       buffer
-        ..writeln('        var comparator = goldenFileComparator;')
-        ..writeln('        setUpAll(() => goldenFileComparator = comparator);');
+        ..writeln('      var comparator = goldenFileComparator;')
+        ..writeln('      setUpAll(() => goldenFileComparator = comparator);');
     }
-    buffer.writeln('        t$i.main();');
+    // A main may be async and declare tests after an await.
+    buffer.writeln('      await Future.sync(() => t$i.main());');
     if (flutter) {
       // The file's setUpAll may replace the comparator, its tests get that
       // one even when other files' tests ran in between.
       buffer
-        ..writeln('        setUpAll(() => comparator = goldenFileComparator);')
-        ..writeln('        setUp(() => goldenFileComparator = comparator);');
+        ..writeln('      setUpAll(() => comparator = goldenFileComparator);')
+        ..writeln('      setUp(() => goldenFileComparator = comparator);');
     }
     final testOn = _testOnOf(file);
     buffer
-      ..writeln(testOn == null ? '      });' : '      }, testOn: ${jsonEncode(testOn)});')
       ..writeln('    });')
-      ..writeln('  }');
+      ..writeln(testOn == null ? '  });' : '  }, testOn: ${jsonEncode(testOn)});');
   }
   buffer
     ..writeln('}')
