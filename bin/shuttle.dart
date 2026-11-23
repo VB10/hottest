@@ -188,6 +188,26 @@ const _sdkFlags = ['flutter-sdk', 'flutter-binary', 'flutter-command', 'dart-sdk
 /// Which of [_sdkFlags], and its value.
 typedef _SdkRequest = ({String flag, String value});
 
+/// Refuses a package config that an older or newer Dart resolved than the
+/// one in the Flutter SDK at [flutterRoot]. Its language versions of the
+/// SDK's own packages would be stale, and the compile fails far from the
+/// cause. flutter test runs pub get in that case, shuttle never does.
+void _checkResolvedWith(Map<dynamic, dynamic> config, String flutterRoot) {
+  final resolvedWith = config['generatorVersion'] as String?;
+  final versionFile = File('$flutterRoot/bin/cache/dart-sdk/version');
+  if (resolvedWith == null || !versionFile.existsSync()) {
+    return;
+  }
+  final sdkVersion = versionFile.readAsStringSync().trim();
+  String minor(String version) => version.split('.').take(2).join('.');
+  if (minor(resolvedWith) != minor(sdkVersion)) {
+    throw _UsageException(
+      'pub get ran with Dart $resolvedWith, the Flutter SDK at $flutterRoot has Dart $sdkVersion. '
+      'Run flutter pub get.',
+    );
+  }
+}
+
 /// A wrong argument, reported to the caller without a stack trace.
 class _UsageException implements Exception {
   _UsageException(this.message);
@@ -202,6 +222,10 @@ Future<int> _runOnce(_Options options) async {
 
   var phase = Stopwatch()..start();
   final testFiles = _testFiles(options);
+  if (testFiles.isEmpty) {
+    stderr.writeln('No test files to run, test files end with _test.dart.');
+    return 1;
+  }
   await _writeEntry(testFiles, sdk: sdk);
   final dill = File('$_outDir/entry${options.dillSuffix}.dill');
   final fingerprintFile = File('${dill.path}.fingerprint');
@@ -295,6 +319,12 @@ Future<int> _runOnce(_Options options) async {
     }
     stdout.writeln('  ${'sum of test time'.padRight(18)} ${testMs}ms');
     stdout.writeln('  ${'total'.padRight(18)} ${total.elapsedMilliseconds}ms');
+  }
+  if (flaky > 0 && !options.isolateFiles) {
+    stdout.writeln(
+      '\nTests that pass alone but fail after others share state between files. '
+      '--isolate-files runs every file in a worker of its own, like flutter test.',
+    );
   }
   return failed + flaky == 0 ? 0 : 1;
 }
@@ -916,6 +946,7 @@ class _Sdk {
     final flutterRoot = config['flutterRoot'] as String?;
     if (flutterRoot != null) {
       final root = _withoutSlash(Uri.parse(flutterRoot).toFilePath());
+      _checkResolvedWith(config, root);
       // A package config from another machine, or an SDK that was removed.
       if (!File('$root/bin/flutter').existsSync()) {
         throw _UsageException('pub get ran with the Flutter SDK at $root, which does not exist. Run flutter pub get.');
