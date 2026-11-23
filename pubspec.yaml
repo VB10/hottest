@@ -7,8 +7,10 @@ environment:
 
 dependencies:
   analyzer: ^14.5.0
+  boolean_selector: ^2.1.0
   test_api: ^0.7.6
   vm_service: ^15.0.0
+  yaml: ^3.1.0
 
 dev_dependencies:
   lint: 2.8.0

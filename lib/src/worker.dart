@@ -3,12 +3,15 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:boolean_selector/boolean_selector.dart';
+import 'package:test_api/scaffolding.dart' show Timeout;
 // The src imports work on test_api versions whose backend.dart does not
 // export Declarer, Group and Test yet.
 import 'package:test_api/src/backend/declarer.dart';
 import 'package:test_api/src/backend/group.dart';
 import 'package:test_api/src/backend/metadata.dart';
 import 'package:test_api/src/backend/operating_system.dart';
+import 'package:test_api/src/backend/platform_selector.dart';
 import 'package:test_api/src/backend/runtime.dart';
 import 'package:test_api/src/backend/suite.dart';
 import 'package:test_api/src/backend/suite_platform.dart';
@@ -114,6 +117,38 @@ String? _fileOf(List<Group> groups) {
   return _filePaths[int.parse(tag.substring(_fileTag.length))];
 }
 
+/// The parts of the project's dart_test.yaml that apply to every file, from
+/// `SHUTTLE_TEST_CONFIG`: a timeout, a platform selector and per tag a skip
+/// and a timeout.
+final Metadata _config = () {
+  final json = Platform.environment['SHUTTLE_TEST_CONFIG'];
+  if (json == null) {
+    return Metadata();
+  }
+  final config = jsonDecode(json) as Map<String, dynamic>;
+  Metadata parse(Map<String, dynamic> section) {
+    final skip = section['skip'];
+    final timeout = section['timeout'] as String?;
+    final testOn = section['test_on'] as String?;
+    return Metadata(
+      timeout: timeout == null ? null : Timeout.parse(timeout),
+      testOn: testOn == null ? null : PlatformSelector.parse(testOn),
+      skip: skip == null ? null : skip != false,
+      skipReason: skip is String ? skip : null,
+    );
+  }
+
+  final tags = (config['tags'] as Map<String, dynamic>?) ?? const {};
+  return parse(config).merge(
+    Metadata(
+      forTag: {
+        for (final MapEntry(:key, :value) in tags.entries)
+          BooleanSelector.parse(key): parse((value as Map<String, dynamic>?) ?? const {}),
+      },
+    ),
+  );
+}();
+
 /// Declares the tests of the test file at [path] in a group named after it.
 ///
 /// Every file gets a declarer of its own, as with dart test, so its main can
@@ -123,14 +158,30 @@ String? _fileOf(List<Group> groups) {
 /// A worker has one test binding, the first file that installs one decides.
 /// A file that installs another one is left out and reported to the runner.
 ///
-/// [testOn] is the platform selector of the file's `@TestOn` annotation.
-Future<void> declareFile(String path, Future<void> Function() declare, {String? testOn}) async {
+/// [testOn], [timeout], [skip] and [tags] come from the file's library
+/// annotations, the project's dart_test.yaml applies below them.
+Future<void> declareFile(
+  String path,
+  Future<void> Function() declare, {
+  String? testOn,
+  Timeout? timeout,
+  Object? skip,
+  List<String> tags = const [],
+}) async {
   if (!ownsFile(path)) {
     return;
   }
   final declarer = Declarer(
     collectTraces: _locate,
-    metadata: Metadata.parse(testOn: testOn, tags: ['$_fileTag${_filePaths.length}']),
+    metadata: _config.merge(
+      Metadata(
+        testOn: testOn == null ? null : PlatformSelector.parse(testOn),
+        timeout: timeout,
+        skip: skip == null ? null : skip != false,
+        skipReason: skip is String ? skip : null,
+        tags: [...tags, '$_fileTag${_filePaths.length}'],
+      ),
+    ),
   );
   try {
     await declarer.declare(declare);
