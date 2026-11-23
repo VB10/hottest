@@ -1145,7 +1145,9 @@ Future<File> _writeEntry(List<String> testFiles, {required _Sdk sdk}) async {
     ..writeln("import 'worker.dart';")
     ..writeln("import 'package:test_api/scaffolding.dart' show Skip, Tags, Timeout;");
   if (flutter) {
-    buffer.writeln("import 'package:flutter_test/flutter_test.dart';");
+    buffer
+      ..writeln("import 'dart:io' show Platform;")
+      ..writeln("import 'package:flutter_test/flutter_test.dart';");
   }
   for (final MapEntry(key: config, value: alias) in configAliases.entries) {
     buffer.writeln("import '../../$config' as $alias;");
@@ -1164,7 +1166,7 @@ Future<File> _writeEntry(List<String> testFiles, {required _Sdk sdk}) async {
     final execute = config == null ? '(main) async => main()' : '${configAliases[config]}.testExecutable';
     // The file's declarer wraps the config too, so the config's setUp only
     // applies to this file, as in its own isolate.
-    buffer.writeln("  await declareFile('$name', config: ${config == null ? 'null' : "'$config'"}, () async {");
+    buffer.writeln("  await declareFile('$name', () async {");
     if (flutter) {
       buffer.writeln("    goldenFileComparator = LocalFileComparator(Uri.parse('${File(file).absolute.uri}'));");
     }
@@ -1193,15 +1195,12 @@ Future<File> _writeEntry(List<String> testFiles, {required _Sdk sdk}) async {
     ..writeln('}')
     ..writeln('Future<void> main() {');
   if (flutter) {
-    // Which test binding a file's declaration installed, or found.
+    // Files that are fine with the default binding declare on it, a file
+    // that wants another one fails to install it, see declareFile.
     buffer
-      ..writeln('  currentBinding = () {')
-      ..writeln('    try {')
-      ..writeln("      return '\${TestWidgetsFlutterBinding.instance.runtimeType}';")
-      ..writeln('    } on Object {')
-      ..writeln('      return null;')
-      ..writeln('    }')
-      ..writeln('  };');
+      ..writeln("  if (Platform.environment['SHUTTLE_DEFAULT_BINDING'] == 'true') {")
+      ..writeln('    TestWidgetsFlutterBinding.ensureInitialized();')
+      ..writeln('  }');
   }
   buffer
     ..writeln('  return runWorker(_main, (main) => main());')
@@ -1720,10 +1719,21 @@ class _Pools {
     var nextId = 0;
     Set<String>? files;
     while (true) {
-      final pool = _WorkerPool(_sdk, _dill, _options, _history, files: files, firstId: nextId);
+      final pool = _WorkerPool(
+        _sdk,
+        _dill,
+        _options,
+        _history,
+        files: files,
+        firstId: nextId,
+        findsBindings: _sdk.isFlutter && _pools.isEmpty,
+      );
       nextId += 1000;
       final otherBinding = await pool.start();
-      _pools.add(pool);
+      // Every file wanted another binding than the default one.
+      if (pool.declarations.isNotEmpty) {
+        _pools.add(pool);
+      }
       if (otherBinding.isEmpty) {
         break;
       }
@@ -1812,9 +1822,21 @@ class _Pools {
 
 /// Warm workers that pull tests from a shared queue.
 class _WorkerPool {
-  _WorkerPool(this._sdk, this._dill, this._options, this._history, {required this.files, required int firstId})
-    : _nextId = firstId,
-      _firstId = firstId;
+  _WorkerPool(
+    this._sdk,
+    this._dill,
+    this._options,
+    this._history, {
+    required this.files,
+    required int firstId,
+    this.findsBindings = false,
+  }) : _nextId = firstId,
+       _firstId = firstId;
+
+  /// Whether this pool's first worker installs the default test binding
+  /// before it declares the files, so the files that want another binding
+  /// fail to install theirs and go to another pool.
+  final bool findsBindings;
 
   /// Identifies the pool, its workers count up from it.
   final int _firstId;
@@ -1846,9 +1868,13 @@ class _WorkerPool {
 
   /// Starts one worker and returns the files it left out for their binding.
   Future<List<String>> start() async {
-    var worker = await _spawn();
+    var worker = await _Worker.start(_nextId++, _sdk, _dill, _options, files, defaultBinding: findsBindings);
     final declared = await worker.ready;
     declarations = declared.tests;
+    if (declarations.isEmpty) {
+      await worker.exit();
+      return declared.otherBinding;
+    }
     if (declared.otherBinding.isNotEmpty) {
       // Declaring a file runs its main and config, also of the files it
       // left out, which may set up their binding on this one. The pool's
@@ -2469,6 +2495,7 @@ class _Worker {
     _Options options,
     Set<String>? files, {
     bool locate = false,
+    bool defaultBinding = false,
   }) async {
     if (!sdk.isFlutter) {
       final process = await Process.start(
@@ -2516,6 +2543,7 @@ class _Worker {
         'UNIT_TEST_ASSETS': _testAssets,
         if (files != null) 'SHUTTLE_FILES': files.join('\n'),
         if (!locate) 'SHUTTLE_LOCATE': 'false',
+        if (defaultBinding) 'SHUTTLE_DEFAULT_BINDING': 'true',
       },
     );
     return _Worker._(id, process);
