@@ -1,6 +1,5 @@
-import 'package:flutter_test/flutter_test.dart';
-
-import '../../tool/src/static_state.dart';
+import 'package:robot_runner/src/static_state.dart';
+import 'package:test/test.dart';
 
 const _field = StaticField(libraryUri: 'package:app/a.dart', className: 'Cache', name: 'entries', isFinal: true);
 const _other = StaticField(libraryUri: 'package:app/b.dart', name: 'counter', isFinal: false);
@@ -14,19 +13,19 @@ StaticChange _onlyChange(StaticValue before, StaticValue after) {
 void main() {
   group('diff', () {
     test('an equal value is no change', () {
-      final value = ObjectValue(type: 'Foo', identityHashCode: 1);
+      const value = ObjectValue(type: 'Foo', identityHashCode: 1);
       expect(StaticStateSnapshot({_field: value}).diff(StaticStateSnapshot({_field: value})), isEmpty);
     });
 
     test('a lazy static that got a value is initialized', () {
-      final change = _onlyChange(const UninitializedValue(), ObjectValue(type: 'Foo', identityHashCode: 1));
+      final change = _onlyChange(const UninitializedValue(), const ObjectValue(type: 'Foo', identityHashCode: 1));
       expect(change.kind, StaticChangeKind.initialized);
     });
 
     test('another object is reassigned', () {
       final change = _onlyChange(
-        ObjectValue(type: 'Foo', identityHashCode: 1),
-        ObjectValue(type: 'Foo', identityHashCode: 2),
+        const ObjectValue(type: 'Foo', identityHashCode: 1),
+        const ObjectValue(type: 'Foo', identityHashCode: 2),
       );
       expect(change.kind, StaticChangeKind.reassigned);
     });
@@ -38,8 +37,8 @@ void main() {
 
     test('the same collection with another length is mutated', () {
       final change = _onlyChange(
-        ObjectValue(type: '_Map', identityHashCode: 1, length: 0),
-        ObjectValue(type: '_Map', identityHashCode: 1, length: 3),
+        const ObjectValue(type: '_Map', identityHashCode: 1, length: 0),
+        const ObjectValue(type: '_Map', identityHashCode: 1, length: 3),
       );
       expect(change.kind, StaticChangeKind.mutated);
     });
@@ -59,21 +58,56 @@ void main() {
       });
       final after = StaticStateSnapshot({
         _other: const PrimitiveValue('int', '2'),
-        _field: ObjectValue(type: 'Foo', identityHashCode: 1),
+        _field: const ObjectValue(type: 'Foo', identityHashCode: 1),
       });
       expect(after.diff(before).map((it) => it.field), [_field, _other]);
     });
   });
 
+  group('diff across isolates', () {
+    List<StaticChange> across(StaticValue fresh, StaticValue shared) {
+      return StaticStateSnapshot({_field: shared}).diff(StaticStateSnapshot({_field: fresh}), sameIsolate: false);
+    }
+
+    test('the same kind of object is no difference', () {
+      expect(
+        across(
+          const ObjectValue(type: 'Foo', identityHashCode: 1),
+          const ObjectValue(type: 'Foo', identityHashCode: 2),
+        ),
+        isEmpty,
+      );
+    });
+
+    test('a collection with another length is mutated', () {
+      final changes = across(
+        const ObjectValue(type: '_List', identityHashCode: 1, length: 0),
+        const ObjectValue(type: '_List', identityHashCode: 2, length: 4),
+      );
+      expect(changes.single.kind, StaticChangeKind.mutated);
+    });
+
+    test('an object of another type is reassigned', () {
+      final changes = across(
+        const ObjectValue(type: 'Foo', identityHashCode: 1),
+        const ObjectValue(type: 'Bar', identityHashCode: 1),
+      );
+      expect(changes.single.kind, StaticChangeKind.reassigned);
+    });
+  });
+
   group('isRisk', () {
     test('an initialized constant object is no risk', () {
-      expect(_onlyChange(const UninitializedValue(), ObjectValue(type: 'Guid', identityHashCode: 1)).isRisk, isFalse);
+      expect(
+        _onlyChange(const UninitializedValue(), const ObjectValue(type: 'Guid', identityHashCode: 1)).isRisk,
+        isFalse,
+      );
     });
 
     test('an initialized collection is shared by later tests', () {
       final change = _onlyChange(
         const UninitializedValue(),
-        ObjectValue(type: '_List', identityHashCode: 1, length: 2),
+        const ObjectValue(type: '_List', identityHashCode: 1, length: 2),
       );
       expect(change.isRisk, isTrue);
     });
@@ -81,8 +115,8 @@ void main() {
     test('a reassigned or mutated field is a risk', () {
       expect(_onlyChange(const PrimitiveValue('bool', 'false'), const PrimitiveValue('bool', 'true')).isRisk, isTrue);
       final mutated = _onlyChange(
-        ObjectValue(type: '_List', identityHashCode: 1, length: 0),
-        ObjectValue(type: '_List', identityHashCode: 1, length: 1),
+        const ObjectValue(type: '_List', identityHashCode: 1, length: 0),
+        const ObjectValue(type: '_List', identityHashCode: 1, length: 1),
       );
       expect(mutated.isRisk, isTrue);
     });

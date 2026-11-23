@@ -1,4 +1,4 @@
-// ignore_for_file: implementation_imports, depend_on_referenced_packages
+// ignore_for_file: implementation_imports
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -8,15 +8,15 @@ import 'dart:io';
 import 'package:test_api/src/backend/declarer.dart';
 import 'package:test_api/src/backend/group.dart';
 import 'package:test_api/src/backend/runtime.dart';
+import 'package:test_api/src/backend/suite.dart';
 import 'package:test_api/src/backend/suite_platform.dart';
 import 'package:test_api/src/backend/test.dart';
-import 'package:test_api/src/backend/suite.dart';
 
 /// Prefix of every protocol line on stdout, so engine and app output can't
 /// be confused with it.
 const String robotProtocolPrefix = '\u0001ROBOT ';
 
-/// Runs inside a `flutter_tester` process, started by `tool/robot_runner.dart`.
+/// Runs inside a `flutter_tester` process, started by `bin/robot_runner.dart`.
 ///
 /// Declares all tests once, then runs the test indices the coordinator sends
 /// on stdin, one at a time, in this warm process:
@@ -32,17 +32,14 @@ Future<void> runRobotWorker(
   // The binding reports a failure after the test completed, outside the
   // test's zone. Unhandled, that error would kill the flutter_tester process.
   final done = Completer<void>();
-  runZonedGuarded(
-    () => _runWorker(testMain, testExecutable).then(done.complete),
-    (error, stack) {
-      final errors = _currentErrors;
-      if (errors != null) {
-        errors.add('$error\n$stack');
-      } else {
-        stderr.writeln('Uncaught outside a test: $error\n$stack');
-      }
-    },
-  );
+  runZonedGuarded(() => _runWorker(testMain, testExecutable).then(done.complete), (error, stack) {
+    final errors = _currentErrors;
+    if (errors != null) {
+      errors.add('$error\n$stack');
+    } else {
+      stderr.writeln('Uncaught outside a test: $error\n$stack');
+    }
+  });
   return done.future;
 }
 

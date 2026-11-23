@@ -16,7 +16,6 @@ library;
 
 import 'dart:async';
 
-// ignore: depend_on_referenced_packages
 import 'package:vm_service/vm_service.dart' as vm;
 
 /// The values of all static fields in a [LibraryScope] at one moment.
@@ -47,8 +46,25 @@ class StaticStateSnapshot {
   ///
   /// Fields only one of the snapshots has, for example from a library loaded
   /// in between, are skipped.
-  List<StaticChange> diff(StaticStateSnapshot before) {
-    return values.entries.map((it) => _change(it.key, before.values[it.key], it.value)).nonNulls.toList()
+  ///
+  /// [before] may come from another isolate running the same program, for
+  /// example one that ran fewer tests, when [sameIsolate] is false.
+  /// Identity hash codes differ between isolates, so objects then compare by
+  /// type and length only.
+  List<StaticChange> diff(StaticStateSnapshot before, {bool sameIsolate = true}) {
+    StaticChange? change(MapEntry<StaticField, StaticValue> entry) {
+      final previous = before.values[entry.key];
+      if (previous == null) {
+        return null;
+      }
+      return _change(
+        entry.key,
+        sameIsolate ? previous : previous._shape,
+        sameIsolate ? entry.value : entry.value._shape,
+      );
+    }
+
+    return values.entries.map(change).nonNulls.toList()
       ..sort((a, b) => a.field.qualifiedName.compareTo(b.field.qualifiedName));
   }
 }
@@ -128,6 +144,14 @@ class StaticField {
 /// What a [StaticField] held when the snapshot was taken.
 sealed class StaticValue {
   const StaticValue();
+
+  /// This value without what only identifies it within one isolate.
+  StaticValue get _shape {
+    return switch (this) {
+      final ObjectValue value => ObjectValue(type: value.type, identityHashCode: 0, length: value.length),
+      _ => this,
+    };
+  }
 }
 
 /// A lazily initialized static that nothing has read yet.
@@ -170,11 +194,14 @@ class ObjectValue extends StaticValue {
 
   @override
   bool operator ==(Object other) {
-    return other is ObjectValue && other.identityHashCode == identityHashCode && other.length == length;
+    return other is ObjectValue &&
+        other.type == type &&
+        other.identityHashCode == identityHashCode &&
+        other.length == length;
   }
 
   @override
-  int get hashCode => Object.hash(identityHashCode, length);
+  int get hashCode => Object.hash(type, identityHashCode, length);
 
   @override
   String toString() => length == null ? '$type#$identityHashCode' : '$type#$identityHashCode(length: $length)';
@@ -253,10 +280,7 @@ class LibraryScope {
   }
 }
 
-StaticChange? _change(StaticField field, StaticValue? before, StaticValue after) {
-  if (before == null) {
-    return null;
-  }
+StaticChange? _change(StaticField field, StaticValue before, StaticValue after) {
   if (before == after) {
     return null;
   }
@@ -267,7 +291,11 @@ StaticChangeKind _classify(StaticValue before, StaticValue after) {
   if (before is UninitializedValue) {
     return StaticChangeKind.initialized;
   }
-  final sameObject = before is ObjectValue && after is ObjectValue && before.identityHashCode == after.identityHashCode;
+  final sameObject =
+      before is ObjectValue &&
+      after is ObjectValue &&
+      before.type == after.type &&
+      before.identityHashCode == after.identityHashCode;
   if (sameObject) {
     return StaticChangeKind.mutated;
   }

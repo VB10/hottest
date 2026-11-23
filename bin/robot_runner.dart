@@ -8,32 +8,40 @@
 //   per test instead of per file.
 // - Shows a test's output only when it fails.
 // - Kills a worker whose test exceeds the hard timeout and starts a new one.
-// - --check-static-state warns about static fields the tests changed,
-//   which can make a test pass alone but fail after others. Prefixes of
+// - A test that fails is replayed in a fresh worker. When it passes there,
+//   it depends on what earlier tests left behind, and the runner lists the
+//   candidates: static fields that differ between the two workers, and
+//   variables the test file shares between its tests.
+// - --check-static-state lists all static fields and shared test variables
+//   that can make a test pass alone but fail after others. Prefixes of
 //   fields that every test resets on purpose go in
-//   tool/static_state_ignore.txt, one per line.
+//   test/static_state_ignore.txt, one per line.
 // - --watch keeps compiler and workers alive. A file change is compiled
 //   incrementally and hot reloaded into the warm workers, which then rerun
 //   the selected tests.
 //
-// Usage: dart tool/robot_runner.dart [--workers=N] [--no-asserts]
+// Run from the root of the Flutter project:
+//   dart path/to/robot_runner/bin/robot_runner.dart [--workers=N] [--no-asserts]
 //          [--dart-flags=...] [--name=substring] [--force-compile] [--watch]
 //          [--all] [--exclude=test/a_test.dart,test/b_test.dart]
 //          [--fresh-worker-per-test] [--check-static-state] [--verbose]
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
-// ignore: depend_on_referenced_packages
+import 'package:robot_runner/src/shared_test_variables.dart';
+import 'package:robot_runner/src/static_state.dart';
 import 'package:vm_service/vm_service.dart' as vm;
-// ignore: depend_on_referenced_packages
 import 'package:vm_service/vm_service_io.dart' as vm_io;
-
-import 'src/static_state.dart';
 
 const _protocolPrefix = '\u0001ROBOT ';
 const _outDir = 'build/robot_runner';
 const _hardTimeout = Duration(seconds: 90);
+
+/// More failures than this are not order-dependent tests but a broken build.
+const _maxReplays = 20;
+const _ignoreFile = 'test/static_state_ignore.txt';
 
 Future<void> main(List<String> args) async {
   final options = _Options.parse(args);
@@ -50,7 +58,8 @@ Future<int> _runOnce(_Options options) async {
   final phases = <String, int>{};
 
   var phase = Stopwatch()..start();
-  final entry = _writeEntry(options);
+  final testFiles = _testFiles(options);
+  final entry = await _writeEntry(testFiles);
   final dill = File('$_outDir/entry${options.dillSuffix}.dill');
   final fingerprintFile = File('${dill.path}.fingerprint');
   final fingerprint = _fingerprint();
@@ -81,6 +90,7 @@ Future<int> _runOnce(_Options options) async {
   if (options.checkStaticState) {
     phase = Stopwatch()..start();
     _reportStaticState(await pool.staticStateChanges(), verbose: options.verbose);
+    _reportSharedTestVariables(testFiles);
     phases['static state check'] = phase.elapsedMilliseconds;
   }
   await pool.exit();
@@ -102,7 +112,7 @@ Future<int> _runOnce(_Options options) async {
 /// Keeps compiler and workers alive and hot reloads source changes.
 Future<void> _watch(_Options options) async {
   final sdk = _FlutterSdk.locate();
-  final entry = _writeEntry(options);
+  final entry = await _writeEntry(_testFiles(options));
   final dill = File('$_outDir/watch.dill');
 
   var phase = Stopwatch()..start();
@@ -207,41 +217,46 @@ String _packageName() {
   return name!.group(1)!;
 }
 
-void _reportStaticState(List<StaticChange> changes, {required bool verbose}) {
-  final ignoreFile = File('tool/static_state_ignore.txt');
-  final lines = ignoreFile.existsSync() ? ignoreFile.readAsLinesSync() : const <String>[];
-  final ignored = lines.map((it) => it.trim()).where((it) => it.isNotEmpty && !it.startsWith('#')).toList();
-  // Test files show relative to the project, so the ignore file is portable.
-  final root = Directory.current.uri.toString();
-  String nameOf(StaticChange change) => change.field.qualifiedName.replaceFirst(root, '');
-  final risks = changes.where((it) => it.isRisk && !ignored.any(nameOf(it).startsWith)).toList();
-  final ownPrefix = 'package:${_packageName()}/';
-  bool isOwn(StaticChange change) {
-    final uri = change.field.libraryUri;
-    return uri.startsWith(ownPrefix) || uri.startsWith('file:');
-  }
+List<String> _ignoredStaticFields() {
+  final file = File(_ignoreFile);
+  final lines = file.existsSync() ? file.readAsLinesSync() : const <String>[];
+  return lines.map((it) => it.trim()).where((it) => it.isNotEmpty && !it.startsWith('#')).toList();
+}
 
-  final own = risks.where(isOwn).toList();
+/// The name of [field] as the report and the ignore file show it.
+///
+/// Test files show relative to the project, so the ignore file is portable.
+String _nameOf(StaticField field) => field.qualifiedName.replaceFirst(Directory.current.uri.toString(), '');
+
+bool _isOwn(StaticField field) {
+  final uri = field.libraryUri;
+  return uri.startsWith('package:${_packageName()}/') || uri.startsWith('file:');
+}
+
+void _printChanges(Iterable<StaticChange> changes) {
+  for (final change in changes) {
+    final finalNote = change.field.isFinal ? ', final' : '';
+    stdout.writeln('  ${change.kind.name}$finalNote  ${_nameOf(change.field)}: ${change.before} -> ${change.after}');
+  }
+}
+
+void _reportStaticState(List<StaticChange> changes, {required bool verbose}) {
+  final ignored = _ignoredStaticFields();
+  final risks = changes.where((it) => it.isRisk && !ignored.any(_nameOf(it.field).startsWith)).toList();
+  final own = risks.where((it) => _isOwn(it.field)).toList();
   final changed = own.where((it) => it.kind != StaticChangeKind.initialized).toList();
   final shared = own.where((it) => it.kind == StaticChangeKind.initialized).toList();
-  final dependencies = risks.where((it) => !isOwn(it)).toList();
+  final dependencies = risks.where((it) => !_isOwn(it.field)).toList();
   if (risks.isEmpty) {
     stdout.writeln('Static state: the tests changed no static field they could share.');
     return;
   }
-  void printAll(List<StaticChange> changes) {
-    for (final change in changes) {
-      final finalNote = change.field.isFinal ? ', final' : '';
-      stdout.writeln('  ${change.kind.name}$finalNote  ${nameOf(change)}: ${change.before} -> ${change.after}');
-    }
-  }
-
   if (changed.isNotEmpty) {
     stdout.writeln(
       '\n⚠ The tests changed ${changed.length} static field(s) of this project. '
       'A test that relies on one can pass alone but fail after others:',
     );
-    printAll(changed);
+    _printChanges(changed);
   }
   if (shared.isNotEmpty) {
     stdout.writeln(
@@ -249,19 +264,75 @@ void _reportStaticState(List<StaticChange> changes, {required bool verbose}) {
       'every later test. They leak once a test changes them.',
     );
     if (verbose) {
-      printAll(shared);
+      _printChanges(shared);
     }
   }
   if (dependencies.isNotEmpty) {
     stdout.writeln('\n${dependencies.length} static field(s) of dependencies changed.');
     if (verbose) {
-      printAll(dependencies);
+      _printChanges(dependencies);
     }
   }
   if (!verbose && (shared.isNotEmpty || dependencies.isNotEmpty)) {
     stdout.writeln('--verbose lists them.');
   }
-  stdout.writeln('Fields every test resets on purpose belong in ${ignoreFile.path}, one prefix per line.');
+  stdout.writeln('Fields every test resets on purpose belong in $_ignoreFile, one prefix per line.');
+}
+
+/// Lists what the tests of [testFiles] share through closure variables.
+void _reportSharedTestVariables(List<String> testFiles) {
+  final findings = testFiles.expand(_sharedTestVariablesOf).toList();
+  if (findings.isEmpty) {
+    stdout.writeln('Shared test variables: none.');
+    return;
+  }
+  stdout.writeln('\n⚠ ${findings.length} variable(s) are shared between the tests of a file:');
+  for (final finding in findings) {
+    stdout.writeln('  $finding');
+  }
+}
+
+List<SharedTestVariable> _sharedTestVariablesOf(String path) {
+  try {
+    return findSharedTestVariables(File(path).readAsStringSync(), path: path);
+  } on FormatException catch (e) {
+    stderr.writeln('Skipped the shared test variable check of $path: ${e.message}');
+    return const [];
+  }
+}
+
+/// Why [testName] passed alone but failed after other tests in one worker.
+///
+/// [shared] is the worker it failed in, right after it failed. [fresh] is a
+/// fresh worker right after it passed there.
+void _reportCandidates(String testName, StaticStateSnapshot? shared, StaticStateSnapshot? fresh) {
+  stdout.writeln('\n⚠ failed after other tests in a shared worker, passed in a fresh one: $testName');
+  if (shared != null && fresh != null) {
+    final ignored = _ignoredStaticFields();
+    final differences = shared
+        .diff(fresh, sameIsolate: false)
+        .where((it) => !ignored.any(_nameOf(it.field).startsWith))
+        .toList();
+    final own = differences.where((it) => _isOwn(it.field)).toList();
+    final dependencies = differences.where((it) => !_isOwn(it.field)).toList();
+    if (differences.isEmpty) {
+      stdout.writeln('  No static field differs between the two workers. The state hides deeper in an object graph.');
+    } else {
+      stdout.writeln('  Static fields that differ in the worker it failed in, compared to the fresh one:');
+      _printChanges([...own, ...dependencies.take(10)]);
+      if (dependencies.length > 10) {
+        stdout.writeln('  and ${dependencies.length - 10} more fields of dependencies.');
+      }
+    }
+  }
+  final file = 'test/${testName.split(' ').first}';
+  final variables = File(file).existsSync() ? _sharedTestVariablesOf(file) : const <SharedTestVariable>[];
+  if (variables.isNotEmpty) {
+    stdout.writeln('  Variables the tests of its file share:');
+    for (final variable in variables) {
+      stdout.writeln('    $variable');
+    }
+  }
 }
 
 /// Prints failures and returns how many tests failed.
@@ -340,8 +411,6 @@ class _Options {
 
   final bool verbose;
 
-  bool get vmService => watch || checkStaticState;
-
   String get dillSuffix => asserts ? '' : '_noasserts';
 }
 
@@ -369,26 +438,35 @@ class _FlutterSdk {
   String get patchedSdk => '$cache/artifacts/engine/common/flutter_patched_sdk/';
 }
 
-/// Writes the entrypoint that imports the selected test files.
+/// The test files to run, relative to the project.
+List<String> _testFiles(_Options options) {
+  return Directory('test')
+      .listSync(recursive: true)
+      .whereType<File>()
+      .map((f) => f.path)
+      .where((p) => p.endsWith('_test.dart'))
+      .where((p) => !options.excludes.contains(p))
+      .where((p) => options.allTests || File(p).readAsStringSync().contains('robotTest('))
+      .toList()
+    ..sort();
+}
+
+/// Writes the entrypoint that imports [testFiles], next to the worker.
 ///
 /// Every file becomes a group named after its path, with a golden comparator
 /// relative to that file, as `flutter test` sets up per file.
-File _writeEntry(_Options options) {
-  final testFiles =
-      Directory('test')
-          .listSync(recursive: true)
-          .whereType<File>()
-          .map((f) => f.path)
-          .where((p) => p.endsWith('_test.dart'))
-          .where((p) => !options.excludes.contains(p))
-          .where((p) => options.allTests || File(p).readAsStringSync().contains('robotTest('))
-          .toList()
-        ..sort();
+Future<File> _writeEntry(List<String> testFiles) async {
+  Directory(_outDir).createSync(recursive: true);
+  // The worker compiles with the project's packages, so the project needs no
+  // dependency on this package.
+  final worker = await Isolate.resolvePackageUri(Uri.parse('package:robot_runner/src/robot_worker.dart'));
+  _writeIfChanged(File('$_outDir/robot_worker.dart'), File.fromUri(worker!).readAsStringSync());
+
   final config = File('test/flutter_test_config.dart');
   final buffer = StringBuffer()
-    ..writeln('// GENERATED by tool/robot_runner.dart')
+    ..writeln('// GENERATED by robot_runner')
     ..writeln("import 'package:flutter_test/flutter_test.dart';")
-    ..writeln("import '../../test/robot/runner/robot_worker.dart';");
+    ..writeln("import 'robot_worker.dart';");
   if (config.existsSync()) {
     buffer.writeln("import '../../test/flutter_test_config.dart' as config;");
   }
@@ -409,12 +487,16 @@ File _writeEntry(_Options options) {
     ..writeln('}')
     ..writeln('Future<void> main() => runRobotWorker(_main, $testExecutable);');
   final entry = File('$_outDir/entry.dart');
-  final content = buffer.toString();
-  entry.parent.createSync(recursive: true);
-  if (!entry.existsSync() || entry.readAsStringSync() != content) {
-    entry.writeAsStringSync(content);
-  }
+  _writeIfChanged(entry, buffer.toString());
   return entry;
+}
+
+/// Keeps the modification time of unchanged files, which the compile
+/// fingerprint does not cover but the frontend server does.
+void _writeIfChanged(File file, String content) {
+  if (!file.existsSync() || file.readAsStringSync() != content) {
+    file.writeAsStringSync(content);
+  }
 }
 
 /// Paths, sizes and modification times of every compile input.
@@ -563,8 +645,8 @@ class _WorkerPool {
     _workers.addAll(await Future.wait([for (var i = 0; i < _options.workers; i++) _spawn()]));
     final names = await Future.wait(_workers.map((w) => w.ready));
     if (_options.checkStaticState) {
-      _staticFields = await _workers.first.indexStaticFields(_scope);
-      final snapshots = await Future.wait(_workers.map((w) => w.captureStaticState(_staticFields!)));
+      final index = await _staticFields(_workers.first);
+      final snapshots = await Future.wait(_workers.map((w) => w.captureStaticState(index)));
       _baselines.addAll({for (var i = 0; i < _workers.length; i++) _workers[i]: snapshots[i]});
     }
     return names.first;
@@ -578,6 +660,9 @@ class _WorkerPool {
         if (filter == null || names[i].contains(filter)) i,
     ]..sort((a, b) => (_timings[names[b]] ?? 1 << 20).compareTo(_timings[names[a]] ?? 1 << 20));
     final results = <int, _Result>{};
+    // The state of the worker right after a test failed in it, to compare
+    // with a fresh worker in which the test passes.
+    final failureStates = <int, StaticStateSnapshot>{};
     var next = 0;
     Future<void> drive(int slot) async {
       while (next < queue.length) {
@@ -591,6 +676,13 @@ class _WorkerPool {
             );
         results[index] = result;
         stdout.write(result.passed ? '.' : 'F');
+        final isDiagnosable = !result.passed && worker.isIdle && failureStates.length < _maxReplays;
+        if (isDiagnosable) {
+          final state = await _tryCaptureStaticState(worker);
+          if (state != null) {
+            failureStates[index] = state;
+          }
+        }
         if (!worker.isIdle || _options.freshWorkerPerTest) {
           // Hung or crashed: replace the worker. The test already failed.
           worker.kill();
@@ -610,7 +702,8 @@ class _WorkerPool {
       for (final e in results.entries)
         if (!e.value.passed) e.key,
     ];
-    if (failed.isNotEmpty && failed.length <= 20) {
+    final freshStates = <int, StaticStateSnapshot>{};
+    if (failed.isNotEmpty && failed.length <= _maxReplays) {
       await Future.wait([
         for (final index in failed)
           () async {
@@ -631,21 +724,22 @@ class _WorkerPool {
                     onTimeout: () => _Result(_hardTimeout.inMilliseconds, ['hard timeout'], fresh.log),
                   );
             }
-            fresh.kill();
             if (retry.passed) {
               results[index] = _Result(retry.ms, const [], null, isolationDependent: true);
+              if (failureStates.containsKey(index)) {
+                final state = await _tryCaptureStaticState(fresh);
+                if (state != null) {
+                  freshStates[index] = state;
+                }
+              }
             }
+            fresh.kill();
           }(),
       ]);
-      final dependent = [
-        for (final e in results.entries)
-          if (e.value.isolationDependent) names[e.key],
-      ];
-      for (final name in dependent) {
-        stdout.writeln('⚠ passes only after the earlier tests of its file, in a fresh worker: $name');
-      }
-      if (dependent.isNotEmpty && !_options.checkStaticState) {
-        stdout.writeln('  --check-static-state lists static fields the tests changed.');
+      for (final e in results.entries) {
+        if (e.value.isolationDependent) {
+          _reportCandidates(names[e.key], failureStates[e.key], freshStates[e.key]);
+        }
       }
     }
     _timings = {..._timings, for (final e in results.entries) names[e.key]: e.value.ms};
@@ -665,8 +759,23 @@ class _WorkerPool {
   }
 
   final LibraryScope _scope = LibraryScope.project();
-  StaticFieldIndex? _staticFields;
+  Future<StaticFieldIndex>? _staticFieldIndex;
   final Map<_Worker, StaticStateSnapshot> _baselines = {};
+
+  /// Built once from any worker, because field ids only depend on the program.
+  Future<StaticFieldIndex> _staticFields(_Worker worker) {
+    return _staticFieldIndex ??= worker.indexStaticFields(_scope);
+  }
+
+  /// The diagnosis of a failure must not fail the run.
+  Future<StaticStateSnapshot?> _tryCaptureStaticState(_Worker worker) async {
+    try {
+      return await worker.captureStaticState(await _staticFields(worker));
+    } catch (e, stack) {
+      stderr.writeln('Could not read the static state of worker ${worker.id}: $e\n$stack');
+      return null;
+    }
+  }
 
   /// Static fields that changed in any worker since it became ready.
   ///
@@ -678,7 +787,7 @@ class _WorkerPool {
       if (baseline == null) {
         continue;
       }
-      final now = await worker.captureStaticState(_staticFields!);
+      final now = await worker.captureStaticState(await _staticFields(worker));
       for (final change in now.diff(baseline)) {
         byField.putIfAbsent(change.field, () => change);
       }
@@ -690,7 +799,7 @@ class _WorkerPool {
 }
 
 class _Worker {
-  _Worker._(this.id, this._process, {required bool vmService}) {
+  _Worker._(this.id, this._process) {
     _process.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen(_onLine);
     _process.stderr.transform(utf8.decoder).listen(_log.write);
     _process.exitCode.then((code) {
@@ -704,17 +813,16 @@ class _Worker {
         _bye.complete();
       }
     });
-    if (!vmService) {
-      _vmServiceUri.complete(null);
-    }
   }
 
   static Future<_Worker> start(int id, _FlutterSdk sdk, File dill, _Options options) async {
-    final vmService = options.vmService;
     final process = await Process.start(
       sdk.tester,
       [
-        if (vmService) ...['--vm-service-port=0', '--disable-service-auth-codes'] else '--disable-vm-service',
+        // Hot reload and the static state reads need it, and it costs no
+        // measurable time.
+        '--vm-service-port=0',
+        '--disable-service-auth-codes',
         '--icu-data-file-path=${sdk.icu}',
         if (options.asserts) '--enable-checked-mode',
         '--verify-entry-points',
@@ -728,13 +836,9 @@ class _Worker {
         '--flutter-assets-dir=build/unit_test_assets',
         dill.path,
       ],
-      environment: {
-        'FLUTTER_TEST': 'true',
-        'APP_NAME': 'my_app',
-        'UNIT_TEST_ASSETS': 'build/unit_test_assets',
-      },
+      environment: {'FLUTTER_TEST': 'true', 'APP_NAME': 'my_app', 'UNIT_TEST_ASSETS': 'build/unit_test_assets'},
     );
-    return _Worker._(id, process, vmService: vmService);
+    return _Worker._(id, process);
   }
 
   final int id;
@@ -744,7 +848,7 @@ class _Worker {
   Completer<_Result>? _current;
   final _bye = Completer<void>();
   final _log = StringBuffer();
-  final _vmServiceUri = Completer<Uri?>();
+  final _vmServiceUri = Completer<Uri>();
   vm.VmService? _service;
   bool _exited = false;
 
@@ -786,13 +890,7 @@ class _Worker {
         final map = payload as Map;
         final current = _current;
         _current = null;
-        current?.complete(
-          _Result(
-            map['ms'] as int,
-            (map['errors'] as List).cast<String>(),
-            map['output'] as String?,
-          ),
-        );
+        current?.complete(_Result(map['ms'] as int, (map['errors'] as List).cast<String>(), map['output'] as String?));
       case 'BYE':
         if (!_bye.isCompleted) {
           _bye.complete();
@@ -809,9 +907,6 @@ class _Worker {
 
   Future<vm.VmService> _connect() async {
     final uri = await _vmServiceUri.future;
-    if (uri == null) {
-      throw StateError('worker $id runs without VM service');
-    }
     return _service ??= await vm_io.vmServiceConnectUri(uri.toString());
   }
 
@@ -821,11 +916,13 @@ class _Worker {
   }
 
   Future<StaticFieldIndex> indexStaticFields(LibraryScope scope) async {
-    return StaticFieldIndex.build(await _connect(), await _isolateId(), scope: scope);
+    final service = await _connect();
+    return await StaticFieldIndex.build(service, await _isolateId(), scope: scope);
   }
 
   Future<StaticStateSnapshot> captureStaticState(StaticFieldIndex index) async {
-    return StaticStateSnapshot.read(await _connect(), await _isolateId(), index);
+    final service = await _connect();
+    return await StaticStateSnapshot.read(service, await _isolateId(), index);
   }
 
   Future<bool> reload(String delta) async {

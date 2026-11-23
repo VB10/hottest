@@ -1,0 +1,216 @@
+import 'package:robot_runner/src/shared_test_variables.dart';
+import 'package:test/test.dart';
+
+List<String> _find(String source) {
+  return findSharedTestVariables(source, path: 'a_test.dart').map((it) => '${it.name} ${it.reason.name}').toList();
+}
+
+void main() {
+  test('a variable assigned in setUpAll is shared by the group', () {
+    final findings = findSharedTestVariables('''
+void main() {
+  late App app;
+  setUpAll(() {
+    app = App();
+  });
+  test('a', () => app.tap());
+}
+''', path: 'a_test.dart');
+    expect(findings, hasLength(1));
+    final finding = findings.single;
+    expect(finding.name, 'app');
+    expect(finding.reason, SharedTestVariableReason.assignedInSetUpAll);
+    expect(finding.declarationLine, 2);
+    expect(finding.line, 4);
+    expect(finding.toString(), startsWith('a_test.dart:2 app is assigned in setUpAll (line 4)'));
+  });
+
+  test('a variable assigned in setUp is fresh for every test', () {
+    expect(
+      _find('''
+void main() {
+  late App app;
+  setUpAll(() => app = App());
+  setUp(() => app = App());
+  test('a', () => app = App());
+}
+'''),
+      isEmpty,
+    );
+  });
+
+  test('a variable assigned in a test leaks into the next', () {
+    expect(
+      _find('''
+void main() {
+  var count = 0;
+  test('a', () {
+    count++;
+  });
+  test('b', () => expect(count, 0));
+}
+'''),
+      ['count assignedInTest'],
+    );
+  });
+
+  test('a reset in tearDown or addTearDown is enough', () {
+    expect(
+      _find('''
+void main() {
+  String? user;
+  final events = <String>[];
+  tearDown(() => user = null);
+  test('a', () {
+    user = 'a';
+    events.add('a');
+    addTearDown(() => events.clear());
+  });
+}
+'''),
+      isEmpty,
+    );
+  });
+
+  test('a cleared tear-off resets a collection', () {
+    expect(
+      _find('''
+void main() {
+  final events = <String>[];
+  tearDown(events.clear);
+  test('a', () => events.add('a'));
+}
+'''),
+      isEmpty,
+    );
+  });
+
+  test('a collection created once and changed by a test leaks', () {
+    expect(
+      _find('''
+void main() {
+  final events = <String>[];
+  final cache = <String, int>{};
+  final user = User();
+  test('a', () {
+    events.add('a');
+    cache['a'] = 1;
+    user.name = 'a';
+  });
+}
+'''),
+      ['events mutatedWithoutReset', 'cache mutatedWithoutReset', 'user mutatedWithoutReset'],
+    );
+  });
+
+  test('a collection setUp adds to grows with every test', () {
+    expect(
+      _find('''
+void main() {
+  final events = <String>[];
+  setUp(() => events.add('setUp'));
+  test('a', () {});
+}
+'''),
+      ['events mutatedWithoutReset'],
+    );
+  });
+
+  test('cascades change the target', () {
+    expect(
+      _find('''
+void main() {
+  final events = <String>[];
+  test('a', () => events..add('a')..add('b'));
+}
+'''),
+      ['events mutatedWithoutReset'],
+    );
+  });
+
+  test('a parameter or local with the same name hides the variable', () {
+    expect(
+      _find('''
+void main() {
+  var count = 0;
+  final events = <String>[];
+  test('a', () {
+    var count = 1;
+    count++;
+    for (final events in [<String>[]]) {
+      events.add('a');
+    }
+  });
+  testWidgets('b', (count) async => count++);
+}
+'''),
+      isEmpty,
+    );
+  });
+
+  test('groups declare variables for their own tests', () {
+    final findings = findSharedTestVariables('''
+void main() {
+  group('outer', () {
+    late Server server;
+    setUpAll(() => server = Server());
+    group('inner', () {
+      final calls = <int>[];
+      robotTest('a', (robot) async => calls.add(1));
+    });
+  });
+}
+''', path: 'a_test.dart');
+    expect(findings.map((it) => (it.name, it.reason, it.declarationLine)), [
+      ('server', SharedTestVariableReason.assignedInSetUpAll, 3),
+      ('calls', SharedTestVariableReason.mutatedWithoutReset, 6),
+    ]);
+  });
+
+  test('tests declared in a loop see the variables around it', () {
+    expect(
+      _find('''
+void main() {
+  final seen = <int>{};
+  for (final i in [1, 2]) {
+    test('\$i', () => seen.add(i));
+  }
+}
+'''),
+      ['seen mutatedWithoutReset'],
+    );
+  });
+
+  test('tearDownAll changes nothing a test sees', () {
+    expect(
+      _find('''
+void main() {
+  final events = <String>[];
+  tearDownAll(() => events.add('done'));
+}
+'''),
+      isEmpty,
+    );
+  });
+
+  test('a variable only read is not shared state', () {
+    expect(
+      _find('''
+void main() {
+  final events = <String>[];
+  const name = 'a';
+  test('a', () => expect(events, isEmpty));
+}
+'''),
+      isEmpty,
+    );
+  });
+
+  test('a file without main has nothing to find', () {
+    expect(_find('void helper() {}'), isEmpty);
+  });
+
+  test('a file that does not parse throws', () {
+    expect(() => _find('void main() {'), throwsFormatException);
+  });
+}
