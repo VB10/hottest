@@ -22,7 +22,8 @@ const String robotProtocolPrefix = '\u0001ROBOT ';
 /// on stdin, one at a time, in this warm process:
 ///
 /// - stdin: `RUN <index>`, `REDECLARE` (after a hot reload) or `EXIT`
-/// - stdout: `READY <json names>`, `RESULT <json>`
+/// - stdout: `READY <json tests>` with name and declaration of each test,
+///   `RESULT <json>`
 ///
 /// Output a test prints is captured and only reported when the test fails.
 Future<void> runRobotWorker(
@@ -54,7 +55,8 @@ Future<void> _runWorker(
 
   // Called again after a hot reload, so the tests run the reloaded code.
   Future<Suite> declare() async {
-    final declarer = Declarer();
+    // The traces locate each test in its file for the reports.
+    final declarer = Declarer(collectTraces: true);
     await declarer.declare(() => testExecutable(testMain));
     final suite = Suite(declarer.build(), SuitePlatform(Runtime.vm));
     tests.clear();
@@ -95,7 +97,7 @@ Future<void> _runWorker(
     stdout.writeln('$robotProtocolPrefix$type ${jsonEncode(payload)}');
   }
 
-  send('READY', [for (final t in tests) t.test.name]);
+  send('READY', [for (final t in tests) _describe(t.test)]);
 
   await for (final line in stdin.transform(utf8.decoder).transform(const LineSplitter())) {
     if (line == 'EXIT') {
@@ -104,7 +106,7 @@ Future<void> _runWorker(
     if (line == 'REDECLARE') {
       suite = await declare();
       setUpAllDone.clear();
-      send('READY', [for (final t in tests) t.test.name]);
+      send('READY', [for (final t in tests) _describe(t.test)]);
       continue;
     }
     if (!line.startsWith('RUN ')) {
@@ -112,6 +114,10 @@ Future<void> _runWorker(
     }
     final index = int.parse(line.substring(4));
     final (:test, :groups) = tests[index];
+    if (test.metadata.skip) {
+      send('RESULT', {'index': index, 'ms': 0, 'errors': const <String>[], 'skipped': true});
+      continue;
+    }
     final output = StringBuffer();
     final stopwatch = Stopwatch()..start();
     final errors = _currentErrors = <String>[];
@@ -148,4 +154,23 @@ Future<void> _runWorker(
   }
   send('BYE', const {});
   exit(0);
+}
+
+/// The name of [test] and where its file declares it.
+///
+/// The entrypoint wraps every file in a group named after its path, so the
+/// file is the first word of the name. The declaration is the first frame
+/// of the declaring stack trace in that file.
+Map<String, Object?> _describe(Test test) {
+  final file = test.name.split(' ').first;
+  final frames = test.trace?.frames ?? const [];
+  final declaration = frames.where((it) => it.uri.path.endsWith('/test/$file')).firstOrNull;
+  return {
+    'name': test.name,
+    if (declaration != null) ...{
+      'url': declaration.uri.toString(),
+      'line': declaration.line,
+      'column': declaration.column,
+    },
+  };
 }

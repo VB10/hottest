@@ -26,6 +26,7 @@
 //          [--dart-flags=...] [--name=substring] [--force-compile] [--watch]
 //          [--all] [--exclude=test/a_test.dart,test/b_test.dart]
 //          [--fresh-worker-per-test] [--check-static-state] [--verbose]
+//          [--file-reporter=json:path] [--file-reporter=junit:path]
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi' show Abi;
@@ -34,6 +35,7 @@ import 'dart:isolate';
 
 import 'package:robot_runner/src/shared_test_variables.dart';
 import 'package:robot_runner/src/static_state.dart';
+import 'package:robot_runner/src/test_report.dart';
 import 'package:vm_service/vm_service.dart' as vm;
 import 'package:vm_service/vm_service_io.dart' as vm_io;
 
@@ -105,10 +107,12 @@ Future<int> _runOnce(_Options options) async {
   await pool.exit();
 
   _report(names, results);
+  _writeFileReports(options, pool.declarations, results);
   final failed = results.values.where((r) => !r.passed).length;
+  final skipped = results.values.where((r) => r.skipped).length;
   final testMs = results.values.fold<int>(0, (sum, r) => sum + r.ms);
   stdout.writeln(
-    '${results.length - failed} passed, $failed failed, '
+    '${results.length - failed - skipped} passed, $failed failed, $skipped skipped, '
     '${options.workers} workers, sum of test time ${testMs}ms',
   );
   for (final e in phases.entries) {
@@ -494,6 +498,7 @@ class _Options {
     required this.freshWorkerPerTest,
     required this.checkStaticState,
     required this.verbose,
+    required this.fileReporters,
   });
 
   factory _Options.parse(List<String> args) {
@@ -509,6 +514,17 @@ class _Options {
 
     final watch = args.contains('--watch');
     final defaultWorkers = watch ? 4 : Platform.numberOfProcessors - 1;
+    final fileReporters = [
+      for (final arg in args)
+        if (arg.startsWith('--file-reporter='))
+          switch (arg.substring('--file-reporter='.length).split(':')) {
+            [final format, ...final path] when (format == 'json' || format == 'junit') && path.isNotEmpty => (
+              format: format,
+              path: path.join(':'),
+            ),
+            _ => throw ArgumentError('--file-reporter takes json:<path> or junit:<path>, got $arg'),
+          },
+    ];
     return _Options(
       workers: int.tryParse(value('workers') ?? '') ?? defaultWorkers,
       asserts: !args.contains('--no-asserts'),
@@ -520,6 +536,7 @@ class _Options {
       freshWorkerPerTest: args.contains('--fresh-worker-per-test'),
       checkStaticState: args.contains('--check-static-state'),
       verbose: args.contains('--verbose'),
+      fileReporters: fileReporters,
       // robot_kit_test.dart mixes robotTest with testWidgets, which needs a
       // different binding than the one robotTest installs in the worker.
       excludes: {'test/robot/robot_kit_test.dart', ...?value('exclude')?.split(',')},
@@ -544,6 +561,8 @@ class _Options {
   final bool checkStaticState;
 
   final bool verbose;
+
+  final List<({String format, String path})> fileReporters;
 
   String get dillSuffix => asserts ? '' : '_noasserts';
 }
@@ -738,6 +757,36 @@ Future<bool> _ensureTestAssets(_FlutterSdk sdk) async {
   return true;
 }
 
+/// Writes the results to every `--file-reporter`.
+void _writeFileReports(_Options options, List<_Declaration> declarations, Map<int, _Result> results) {
+  if (options.fileReporters.isEmpty) {
+    return;
+  }
+  final report = TestReport([
+    for (final MapEntry(key: index, value: result) in results.entries.toList()..sort((a, b) => a.key.compareTo(b.key)))
+      () {
+        final declaration = declarations[index];
+        final [file, ...name] = declaration.name.split(' ');
+        return TestRecord(
+          file: 'test/$file',
+          name: name.join(' '),
+          outcome: result.outcome,
+          duration: Duration(milliseconds: result.ms),
+          url: declaration.url,
+          line: declaration.line,
+          column: declaration.column,
+          errors: result.errors,
+          output: result.output,
+        );
+      }(),
+  ]);
+  for (final (:format, :path) in options.fileReporters) {
+    File(path)
+      ..parent.createSync(recursive: true)
+      ..writeAsStringSync(format == 'json' ? report.toJsonEvents() : report.toJUnitXml());
+  }
+}
+
 /// The incremental frontend server, kept alive across recompiles.
 class _FrontendServer {
   _FrontendServer._(this._process) {
@@ -853,17 +902,28 @@ class _FrontendServer {
   }
 }
 
+/// A test and where its file declares it, when known.
+typedef _Declaration = ({String name, String? url, int? line, int? column});
+
 class _Result {
-  _Result(this.ms, this.errors, this.output, {this.isolationDependent = false});
+  _Result(this.ms, this.errors, this.output, {this.isolationDependent = false, this.skipped = false});
 
   final int ms;
   final List<String> errors;
   final String? output;
+  final bool skipped;
 
   /// Failed in a shared worker, passed alone in a fresh one.
   final bool isolationDependent;
 
   bool get passed => errors.isEmpty;
+
+  TestOutcome get outcome {
+    if (skipped) {
+      return TestOutcome.skipped;
+    }
+    return passed ? TestOutcome.passed : TestOutcome.failed;
+  }
 }
 
 /// Warm workers that pull tests from a shared queue.
@@ -879,18 +939,23 @@ class _WorkerPool {
   Map<String, int> _timings = {};
   File get _timingsFile => File('$_outDir/timings.json');
 
+  /// The tests of the program, in declaration order.
+  List<_Declaration> declarations = const [];
+
+  /// The names of [declarations], which test indices refer to.
   Future<List<String>> start() async {
     if (_timingsFile.existsSync()) {
       _timings = (jsonDecode(_timingsFile.readAsStringSync()) as Map).cast<String, int>();
     }
     _workers.addAll(await Future.wait([for (var i = 0; i < _options.workers; i++) _spawn()]));
-    final names = await Future.wait(_workers.map((w) => w.ready));
+    final all = await Future.wait(_workers.map((w) => w.ready));
     if (_options.checkStaticState) {
       final index = await _staticFields(_workers.first);
       final snapshots = await Future.wait(_workers.map((w) => w.captureStaticState(index)));
       _baselines.addAll({for (var i = 0; i < _workers.length; i++) _workers[i]: snapshots[i]});
     }
-    return names.first;
+    declarations = all.first;
+    return [for (final it in declarations) it.name];
   }
 
   Future<_Worker> _spawn() => _Worker.start(_nextId++, _sdk, _dill, _options);
@@ -916,7 +981,7 @@ class _WorkerPool {
               onTimeout: () => _Result(_hardTimeout.inMilliseconds, ['hard timeout after $_hardTimeout'], worker.log),
             );
         results[index] = result;
-        stdout.write(result.passed ? '.' : 'F');
+        stdout.write(result.skipped ? 's' : (result.passed ? '.' : 'F'));
         final isDiagnosable = !result.passed && worker.isIdle && failureStates.length < _maxReplays;
         if (isDiagnosable) {
           final state = await _tryCaptureStaticState(worker);
@@ -995,8 +1060,9 @@ class _WorkerPool {
   }
 
   Future<List<String>> redeclare() async {
-    final names = await Future.wait(_workers.map((w) => w.redeclare()));
-    return names.first;
+    final all = await Future.wait(_workers.map((w) => w.redeclare()));
+    declarations = all.first;
+    return [for (final it in declarations) it.name];
   }
 
   final LibraryScope _scope = LibraryScope.project();
@@ -1084,8 +1150,8 @@ class _Worker {
 
   final int id;
   final Process _process;
-  final _ready = Completer<List<String>>();
-  Completer<List<String>>? _redeclared;
+  final _ready = Completer<List<_Declaration>>();
+  Completer<List<_Declaration>>? _redeclared;
   Completer<_Result>? _current;
   final _bye = Completer<void>();
   final _log = StringBuffer();
@@ -1093,7 +1159,7 @@ class _Worker {
   vm.VmService? _service;
   bool _exited = false;
 
-  Future<List<String>> get ready => _ready.future;
+  Future<List<_Declaration>> get ready => _ready.future;
 
   bool get isIdle => _current == null && !_exited;
 
@@ -1119,19 +1185,34 @@ class _Worker {
     final payload = jsonDecode(message.substring(space + 1));
     switch (type) {
       case 'READY':
-        final names = (payload as List).cast<String>();
+        final declarations = [
+          for (final test in (payload as List).cast<Map>())
+            (
+              name: test['name'] as String,
+              url: test['url'] as String?,
+              line: test['line'] as int?,
+              column: test['column'] as int?,
+            ),
+        ];
         final redeclared = _redeclared;
         if (redeclared != null) {
           _redeclared = null;
-          redeclared.complete(names);
+          redeclared.complete(declarations);
         } else if (!_ready.isCompleted) {
-          _ready.complete(names);
+          _ready.complete(declarations);
         }
       case 'RESULT':
         final map = payload as Map;
         final current = _current;
         _current = null;
-        current?.complete(_Result(map['ms'] as int, (map['errors'] as List).cast<String>(), map['output'] as String?));
+        current?.complete(
+          _Result(
+            map['ms'] as int,
+            (map['errors'] as List).cast<String>(),
+            map['output'] as String?,
+            skipped: map['skipped'] == true,
+          ),
+        );
       case 'BYE':
         if (!_bye.isCompleted) {
           _bye.complete();
@@ -1179,8 +1260,8 @@ class _Worker {
     return true;
   }
 
-  Future<List<String>> redeclare() {
-    final completer = _redeclared = Completer<List<String>>();
+  Future<List<_Declaration>> redeclare() {
+    final completer = _redeclared = Completer<List<_Declaration>>();
     _process.stdin.writeln('REDECLARE');
     return completer.future;
   }
