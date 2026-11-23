@@ -39,6 +39,7 @@ import 'dart:isolate';
 import 'dart:math';
 
 import 'package:shuttle/src/coverage.dart';
+import 'package:shuttle/src/dart_version.dart';
 import 'package:shuttle/src/progress.dart';
 import 'package:shuttle/src/retained_initializers.dart';
 import 'package:shuttle/src/shared_test_variables.dart';
@@ -81,6 +82,10 @@ String _findUp(String path) {
 Future<void> main(List<String> args) async {
   try {
     final options = _Options.parse(args);
+    final relaunched = await _relaunchOnNewerDart(_Sdk.locate(options.sdk), args);
+    if (relaunched != null) {
+      exit(relaunched);
+    }
     if (options.watch) {
       await _watch(options);
       return;
@@ -90,6 +95,56 @@ Future<void> main(List<String> args) async {
     stderr.writeln(error.message);
     exit(64);
   }
+}
+
+/// Runs shuttle again on the project's Dart when it is newer than the one
+/// running now, and returns its exit code, or null to run here.
+///
+/// The analyzer that reads the tests and globals then knows every feature of
+/// the project's language. Pub resolves shuttle once per Dart version, so
+/// each gets the newest analyzer it supports. An older Dart needs no
+/// relaunch, a newer analyzer reads its code as well.
+Future<int?> _relaunchOnNewerDart(_Sdk sdk, List<String> args) async {
+  if (Platform.environment.containsKey('SHUTTLE_RELAUNCHED')) {
+    return null;
+  }
+  final version = File('${sdk.dartSdk}/version').readAsStringSync().trim();
+  if (!isNewerDart(version, Platform.version)) {
+    return null;
+  }
+  final dart = '${sdk.dartSdk}/bin/dart';
+  final shuttleRoot = File.fromUri(Platform.script).parent.parent.path;
+  final home = Platform.environment['HOME'] ?? Directory.systemTemp.path;
+  final cache = Directory('$home/.cache/shuttle/dart-$version')..createSync(recursive: true);
+  final packages = File('${cache.path}/.dart_tool/package_config.json');
+  final pubspec = File('$shuttleRoot/pubspec.yaml');
+  final resolved = packages.existsSync() && packages.lastModifiedSync().isAfter(pubspec.lastModifiedSync());
+  if (!resolved) {
+    stderr.writeln('Resolving shuttle for Dart $version');
+    File('${cache.path}/pubspec.yaml').writeAsStringSync('''
+name: shuttle_on_dart
+publish_to: none
+environment:
+  sdk: ^$version
+dependencies:
+  shuttle:
+    path: ${jsonEncode(shuttleRoot)}
+''');
+    var pubGet = await Process.run(dart, ['pub', 'get', '--offline'], workingDirectory: cache.path);
+    if (pubGet.exitCode != 0) {
+      pubGet = await Process.run(dart, ['pub', 'get'], workingDirectory: cache.path);
+    }
+    if (pubGet.exitCode != 0) {
+      throw _UsageException('Could not resolve shuttle for Dart $version:\n${pubGet.stderr}');
+    }
+  }
+  final process = await Process.start(
+    dart,
+    ['--packages=${packages.path}', Platform.script.toFilePath(), ...args],
+    mode: ProcessStartMode.inheritStdio,
+    environment: {'SHUTTLE_RELAUNCHED': 'true'},
+  );
+  return process.exitCode;
 }
 
 /// A wrong argument, reported to the caller without a stack trace.

@@ -43,6 +43,8 @@ It finds the project's packages in `.dart_tool/package_config.json` here or in a
 Flutter tests run with the Flutter SDK that pub get ran with, Dart tests with the Dart SDK that runs shuttle.
 `--sdk` picks another one: a Flutter or Dart SDK folder, a `flutter` or `dart` binary, or a command like `puro flutter`.
 It refuses a Flutter SDK other than the one pub get ran with, since the packages would not compile with it.
+When that SDK's Dart is newer than the one running shuttle, shuttle runs again on it, so its analyzer knows the project's language.
+The packages for each Dart version are resolved once into `~/.cache/shuttle`.
 
 Every file is set up like `flutter test` does it.
 Its golden files compare next to the file, its closest `flutter_test_config.dart` wraps its tests, and `@TestOn` and `testOn` leave out tests for other platforms.
