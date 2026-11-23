@@ -989,6 +989,10 @@ class _WorkerPool {
   Map<String, int> _timings = {};
   File get _timingsFile => File('$_outDir/timings.json');
 
+  /// Tests that failed when they last ran, in this or an earlier run.
+  Set<String> _failed = {};
+  File get _failedFile => File('$_outDir/failed.json');
+
   /// The tests of the program, in declaration order.
   List<_Declaration> declarations = const [];
 
@@ -996,6 +1000,9 @@ class _WorkerPool {
   Future<List<String>> start() async {
     if (_timingsFile.existsSync()) {
       _timings = (jsonDecode(_timingsFile.readAsStringSync()) as Map).cast<String, int>();
+    }
+    if (_failedFile.existsSync()) {
+      _failed = (jsonDecode(_failedFile.readAsStringSync()) as List).cast<String>().toSet();
     }
     _workers.addAll(await Future.wait([for (var i = 0; i < _options.workers; i++) _spawn()]));
     final all = await Future.wait(_workers.map((w) => w.ready));
@@ -1021,7 +1028,14 @@ class _WorkerPool {
       stdout.writeln('Shuffling test order with --test-randomize-ordering-seed=$seed');
       queue.shuffle(Random(seed));
     } else {
-      queue.sort((a, b) => (_timings[names[b]] ?? 1 << 20).compareTo(_timings[names[a]] ?? 1 << 20));
+      // Tests that failed last time first, so a red result shows up fast,
+      // then the longest first, so the workers finish together.
+      int rank(int index) => _failed.contains(names[index]) ? 0 : 1;
+      int duration(int index) => _timings[names[index]] ?? 1 << 20;
+      queue.sort((a, b) {
+        final byFailure = rank(a).compareTo(rank(b));
+        return byFailure != 0 ? byFailure : duration(b).compareTo(duration(a));
+      });
     }
     final results = <int, _Result>{};
     // The state of the worker right after a test failed in it, to compare
@@ -1108,6 +1122,16 @@ class _WorkerPool {
     }
     _timings = {..._timings, for (final e in results.entries) names[e.key]: e.value.ms};
     _timingsFile.writeAsStringSync(jsonEncode(_timings));
+    // A test that only passed in a fresh worker still failed in the run.
+    final failedNow = {
+      for (final e in results.entries)
+        if (!e.value.passed || e.value.isolationDependent) names[e.key],
+    };
+    _failed = {
+      ..._failed.difference({for (final index in results.keys) names[index]}),
+      ...failedNow,
+    };
+    _failedFile.writeAsStringSync(jsonEncode(_failed.toList()..sort()));
     return results;
   }
 

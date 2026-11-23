@@ -4,6 +4,8 @@ Runs the robot tests of a Flutter project in warm `flutter_tester` workers inste
 
 - Compiles one entrypoint with all robot tests, only when a source changed, and incrementally.
 - Hands out single tests to warm workers, longest first, so one long file no longer sets the wall time.
+- Runs the tests that failed last time first, so a red result shows up within seconds.
+  `--test-randomize-ordering-seed` turns both orders off.
 - Prints a test's output only when it fails.
 - Kills and replaces a worker whose test runs past 90 seconds.
 - Replays a failed test in a fresh worker, after the earlier tests of its file.
