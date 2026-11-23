@@ -14,9 +14,9 @@ import 'package:test_api/src/backend/test.dart';
 
 /// Prefix of every protocol line on stdout, so engine and app output can't
 /// be confused with it.
-const String robotProtocolPrefix = '\u0001ROBOT ';
+const String protocolPrefix = '\u0001SHUTTLE ';
 
-/// Runs inside a `flutter_tester` process, started by `bin/robot_runner.dart`.
+/// Runs inside a `flutter_tester` process, started by `bin/shuttle.dart`.
 ///
 /// Declares all tests once, then runs the test indices the coordinator sends
 /// on stdin, one at a time, in this warm process:
@@ -26,7 +26,7 @@ const String robotProtocolPrefix = '\u0001ROBOT ';
 ///   `RESULT <json>`
 ///
 /// Output a test prints is captured and only reported when the test fails.
-Future<void> runRobotWorker(
+Future<void> runWorker(
   Future<void> Function() testMain,
   Future<void> Function(Future<void> Function() testMain) testExecutable,
 ) {
@@ -94,7 +94,7 @@ Future<void> _runWorker(
   }
 
   void send(String type, Object payload) {
-    stdout.writeln('$robotProtocolPrefix$type ${jsonEncode(payload)}');
+    stdout.writeln('$protocolPrefix$type ${jsonEncode(payload)}');
   }
 
   send('READY', [for (final t in tests) _describe(t.test)]);

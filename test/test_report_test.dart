@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:robot_runner/src/test_report.dart';
+import 'package:shuttle/src/test_report.dart';
 import 'package:test/test.dart';
 
 final _report = TestReport([

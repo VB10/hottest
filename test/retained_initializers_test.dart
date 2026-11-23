@@ -1,4 +1,4 @@
-import 'package:robot_runner/src/retained_initializers.dart';
+import 'package:shuttle/src/retained_initializers.dart';
 import 'package:test/test.dart';
 
 const _before = '''

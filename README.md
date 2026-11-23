@@ -1,4 +1,4 @@
-# robot_runner
+# shuttle
 
 Runs the robot tests of a Flutter project in warm `flutter_tester` workers instead of one process per file.
 
@@ -23,11 +23,11 @@ Run it from the root of the Flutter project.
 The project needs no dependency on this package: the worker is copied next to the generated entrypoint and compiled with the project's packages.
 
 ```bash
-dart pub get --directory=path/to/robot_runner
-dart path/to/robot_runner/bin/robot_runner.dart                       # all robot tests
-dart path/to/robot_runner/bin/robot_runner.dart --name="navigates"    # tests whose name contains it
-dart path/to/robot_runner/bin/robot_runner.dart --watch --name="navigates"
-dart path/to/robot_runner/bin/robot_runner.dart --check-static-state  # audit shared state
+dart pub get --directory=path/to/shuttle
+dart path/to/shuttle/bin/shuttle.dart                                  # all robot tests
+dart path/to/shuttle/bin/shuttle.dart --name="navigates"               # tests whose name contains it
+dart path/to/shuttle/bin/shuttle.dart --watch --name="navigates"
+dart path/to/shuttle/bin/shuttle.dart --check-static-state             # audit shared state
 ```
 
 The runner bundles the assets into `build/unit_test_assets` with a trivial `flutter test` run, only when `pubspec.yaml`, the lockfile or an asset changed.
@@ -41,11 +41,11 @@ Linux and Windows are not tested yet.
 The flags follow `flutter test` and `dart test`:
 
 ```bash
-dart path/to/robot_runner/bin/robot_runner.dart \
+dart path/to/shuttle/bin/shuttle.dart \
   --total-shards=4 --shard-index=0 \
   --test-randomize-ordering-seed=random \
-  --file-reporter=json:build/reports/robot.json \
-  --file-reporter=junit:build/reports/robot.xml \
+  --file-reporter=json:build/reports/tests.json \
+  --file-reporter=junit:build/reports/tests.xml \
   --coverage
 ```
 

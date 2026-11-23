@@ -1,5 +1,5 @@
-name: robot_runner
-description: Runs Flutter robot tests in warm flutter_tester workers, with incremental compiles, hot reload and a shared state check.
+name: shuttle
+description: Runs Flutter tests in warm flutter_tester workers, with incremental compiles, hot reload, failed-first ordering and a shared state check.
 publish_to: none
 
 environment:

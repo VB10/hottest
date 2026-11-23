@@ -86,7 +86,7 @@ _Role _roleOf(String function) {
     'setUp' || 'tearDown' || 'addTearDown' => _Role.reset,
     'setUpAll' => _Role.setUpAll,
     'tearDownAll' => _Role.ignored,
-    // test, testWidgets, robotTest and any other wrapper.
+    // test, testWidgets and any other wrapper.
     _ => _Role.test,
   };
 }

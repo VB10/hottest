@@ -1,4 +1,4 @@
-import 'package:robot_runner/src/coverage.dart';
+import 'package:shuttle/src/coverage.dart';
 import 'package:test/test.dart';
 import 'package:vm_service/vm_service.dart';
 
