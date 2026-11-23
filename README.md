@@ -8,6 +8,8 @@ A Dart package without `flutter_test` runs on warm Dart VM workers instead, with
 - Runs the tests that failed last time first, so a red result shows up within seconds.
   `--test-randomize-ordering-seed` turns both orders off.
 - Prints a test's output only when it fails.
+- Shows a live view in an interactive terminal: a progress bar with counts and the time left, every worker with the test it runs and for how long, and failures as they happen.
+  Without a terminal, or with `CI` set, it prints a character per test instead.
 - Kills and replaces a worker whose test runs past 90 seconds.
 - Replays a failed test in a fresh worker, after the earlier tests of its file.
   When it passes there, it depends on state an earlier test left behind, and the runner lists the candidates.

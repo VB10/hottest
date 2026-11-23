@@ -38,6 +38,7 @@ import 'dart:isolate';
 import 'dart:math';
 
 import 'package:shuttle/src/coverage.dart';
+import 'package:shuttle/src/progress.dart';
 import 'package:shuttle/src/retained_initializers.dart';
 import 'package:shuttle/src/shared_test_variables.dart';
 import 'package:shuttle/src/static_state.dart';
@@ -134,14 +135,25 @@ Future<int> _runOnce(_Options options) async {
   final failed = results.values.where((r) => !r.passed).length;
   final skipped = results.values.where((r) => r.skipped).length;
   final testMs = results.values.fold<int>(0, (sum, r) => sum + r.ms);
+  final isInteractive = isInteractiveTerminal();
   stdout.writeln(
-    '${results.length - failed - skipped} passed, $failed failed, $skipped skipped, '
-    '${options.workers} workers, sum of test time ${testMs}ms',
+    summaryLine(
+      passed: results.length - failed - skipped,
+      failed: failed,
+      skipped: skipped,
+      took: total.elapsed,
+      workers: options.workers,
+      color: isInteractive,
+    ),
   );
-  for (final e in phases.entries) {
-    stdout.writeln('  ${e.key.padRight(18)} ${e.value}ms');
+  // Where the time went, for logs and for --verbose.
+  if (!isInteractive || options.verbose) {
+    for (final e in phases.entries) {
+      stdout.writeln('  ${e.key.padRight(18)} ${e.value}ms');
+    }
+    stdout.writeln('  ${'sum of test time'.padRight(18)} ${testMs}ms');
+    stdout.writeln('  ${'total'.padRight(18)} ${total.elapsedMilliseconds}ms');
   }
-  stdout.writeln('  ${'total'.padRight(18)} ${total.elapsedMilliseconds}ms');
   return failed == 0 ? 0 : 1;
 }
 
@@ -200,10 +212,16 @@ Future<({String? filter, bool restart})> _watchSession(
     final stopwatch = Stopwatch()..start();
     final results = await pool.runAll(names, filter);
     final failed = _report(names, results);
-    stdout.writeln(
-      '${results.length - failed} passed, $failed failed '
-      'in ${stopwatch.elapsedMilliseconds}ms (filter: ${filter ?? 'all'})',
+    final skipped = results.values.where((r) => r.skipped).length;
+    final summary = summaryLine(
+      passed: results.length - failed - skipped,
+      failed: failed,
+      skipped: skipped,
+      took: stopwatch.elapsed,
+      workers: options.workers,
+      color: isInteractiveTerminal(),
     );
+    stdout.writeln('$summary  (filter: ${filter ?? 'all'})');
   }
 
   await runSelected();
@@ -1045,6 +1063,12 @@ class _FrontendServer {
   }
 }
 
+/// The file and the rest of a test's name, which starts with the file.
+(String, String) _split(String name) {
+  final space = name.indexOf(' ');
+  return space < 0 ? (name, '') : (name.substring(0, space), name.substring(space + 1));
+}
+
 /// A test and where its file declares it, when known.
 typedef _Declaration = ({String name, String? url, int? line, int? column});
 
@@ -1154,18 +1178,27 @@ class _Pools {
     final results = <int, _Result>{};
     var offset = 0;
     final runs = <Future<void>>[];
+    final progress = createProgress(workers: _pools.fold(0, (sum, it) => sum + it.workerCount));
+    // Reports that would break the live view wait until it ends.
+    final reports = <void Function()>[];
     for (final pool in _pools) {
       final start = offset;
       final count = pool.declarations.length;
       runs.add(
-        pool.runAll(names.sublist(start, start + count), filter).then((local) {
+        pool.runAll(names.sublist(start, start + count), filter, progress, reports).then((local) {
           results.addAll({for (final e in local.entries) start + e.key: e.value});
         }),
       );
       offset += count;
     }
-    await Future.wait(runs);
-    stdout.writeln();
+    try {
+      await Future.wait(runs);
+    } finally {
+      progress.done();
+    }
+    for (final report in reports) {
+      report();
+    }
     _history.save();
     return results;
   }
@@ -1205,7 +1238,11 @@ class _Pools {
 /// Warm workers that pull tests from a shared queue.
 class _WorkerPool {
   _WorkerPool(this._sdk, this._dill, this._options, this._history, {required this.files, required int firstId})
-    : _nextId = firstId;
+    : _nextId = firstId,
+      _firstId = firstId;
+
+  /// Identifies the pool, its workers count up from it.
+  final int _firstId;
 
   final _Sdk _sdk;
   final File _dill;
@@ -1246,7 +1283,12 @@ class _WorkerPool {
 
   Future<_Worker> _spawn() => _Worker.start(_nextId++, _sdk, _dill, _options, files);
 
-  Future<Map<int, _Result>> runAll(List<String> names, String? filter) async {
+  Future<Map<int, _Result>> runAll(
+    List<String> names,
+    String? filter,
+    Progress progress,
+    List<void Function()> reports,
+  ) async {
     final selected = [
       for (var i = 0; i < names.length; i++)
         if (filter == null || names[i].contains(filter)) i,
@@ -1265,6 +1307,13 @@ class _WorkerPool {
         return byFailure != 0 ? byFailure : duration(b).compareTo(duration(a));
       });
     }
+    Duration expected(int index) => Duration(milliseconds: _history.timings[names[index]] ?? 0);
+    progress.queued(
+      _firstId,
+      queue.length,
+      queue.fold(Duration.zero, (sum, index) => sum + expected(index)),
+      _workers.length,
+    );
     final results = <int, _Result>{};
     // The state of the worker right after a test failed in it, to compare
     // with a fresh worker in which the test passes.
@@ -1274,6 +1323,8 @@ class _WorkerPool {
       while (next < queue.length) {
         final index = queue[next++];
         final worker = _workers[slot];
+        final (file, name) = _split(names[index]);
+        progress.started(worker.id, file, name);
         final result = await worker
             .run(index)
             .timeout(
@@ -1281,7 +1332,15 @@ class _WorkerPool {
               onTimeout: () => _Result(_hardTimeout.inMilliseconds, ['hard timeout after $_hardTimeout'], worker.log),
             );
         results[index] = result;
-        stdout.write(result.skipped ? 's' : (result.passed ? '.' : 'F'));
+        progress.finished(
+          worker.id,
+          file,
+          name,
+          result.outcome,
+          Duration(milliseconds: result.ms),
+          pool: _firstId,
+          expected: expected(index),
+        );
         final isDiagnosable = !result.passed && worker.isIdle && failureStates.length < _maxReplays;
         if (isDiagnosable) {
           final state = await _tryCaptureStaticState(worker);
@@ -1317,6 +1376,8 @@ class _WorkerPool {
             final file = names[index].split(' ').first;
             final fresh = await _spawn();
             await fresh.ready;
+            final (_, name) = _split(names[index]);
+            progress.started(fresh.id, file, '$name · replay in a fresh worker');
             var retry = _Result(0, ['not retried'], null);
             for (var i = 0; i <= index; i++) {
               if (i != index && names[i].split(' ').first != file) {
@@ -1338,12 +1399,13 @@ class _WorkerPool {
                 }
               }
             }
+            progress.stopped(fresh.id);
             fresh.kill();
           }(),
       ]);
       for (final e in results.entries) {
         if (e.value.isolationDependent) {
-          _reportCandidates(names[e.key], failureStates[e.key], freshStates[e.key]);
+          reports.add(() => _reportCandidates(names[e.key], failureStates[e.key], freshStates[e.key]));
         }
       }
     }

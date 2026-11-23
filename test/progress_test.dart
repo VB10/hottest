@@ -1,0 +1,107 @@
+import 'package:shuttle/src/progress.dart';
+import 'package:shuttle/src/test_report.dart';
+import 'package:test/test.dart';
+
+String _plain(String text) => text.replaceAll(RegExp(r'\x1B\[[0-9;]*[A-Za-z]'), '');
+
+void main() {
+  final now = DateTime(2026, 11, 23, 12);
+
+  LiveState state() {
+    final pool = PoolLoad(count: 1066, expected: const Duration(seconds: 240), workers: 4);
+    final state = LiveState()
+      ..total = 1066
+      ..pools[0] = pool;
+    for (var i = 0; i < 600; i++) {
+      state.finish(TestOutcome.passed);
+      pool.finish(took: const Duration(milliseconds: 200), expected: const Duration(milliseconds: 200));
+    }
+    state
+      ..finish(TestOutcome.failed)
+      ..finish(TestOutcome.skipped)
+      ..running[3] = RunningTest(
+        file: 'widgets/checkout_page_test.dart',
+        name: 'Checkout Page total shows the discounted price, differs from the cart badge after removing an item',
+        since: now.subtract(const Duration(seconds: 12)),
+      )
+      ..running[7] = RunningTest(
+        file: 'scenarios/navigation_test.dart',
+        name: 'Navigation settings shell behavior toggle preserves shell header',
+        since: now.subtract(const Duration(milliseconds: 400)),
+      );
+    return state;
+  }
+
+  test('a header with counts and a line per running test, longest first', () {
+    final lines = renderLiveView(
+      state(),
+      width: 100,
+      maxWorkerLines: 10,
+      elapsed: const Duration(seconds: 18),
+      now: now,
+    ).map(_plain).toList();
+    expect(lines, hasLength(3));
+    expect(lines[0], contains('602/1066'));
+    expect(lines[0], contains('✓ 600'));
+    expect(lines[0], contains('✗ 1'));
+    expect(lines[0], contains('○ 1'));
+    expect(lines[0], contains('left'));
+    expect(lines[1], contains('checkout_page_test.dart'));
+    expect(lines[1], endsWith('12.0s'));
+    expect(lines[2], endsWith('400ms'));
+    for (final line in lines) {
+      expect(line.runes.length, lessThanOrEqualTo(100), reason: line);
+    }
+  });
+
+  test('more running tests than lines are counted', () {
+    final lines = renderLiveView(state(), width: 80, maxWorkerLines: 1, elapsed: const Duration(seconds: 1), now: now);
+    expect(_plain(lines.last), contains('and 1 more'));
+  });
+
+  test('truncate keeps escapes and counts only visible characters', () {
+    final cut = truncate('\x1B[2mabcdef\x1B[0m', 4);
+    expect(_plain(cut), 'abc…');
+    expect(cut, startsWith('\x1B[2m'));
+    expect(visibleLength(cut), 4);
+  });
+
+  test('the time left is the slowest pool, its work shared by its workers', () {
+    final fast = PoolLoad(count: 10, expected: const Duration(seconds: 10), workers: 10);
+    final slow = PoolLoad(count: 10, expected: const Duration(seconds: 40), workers: 2)
+      ..finish(took: const Duration(seconds: 4), expected: const Duration(seconds: 4));
+    expect(fast.left, const Duration(seconds: 1));
+    expect(slow.left, const Duration(seconds: 18));
+  });
+
+  test('the time left follows the pace of this run', () {
+    final pool = PoolLoad(count: 10, expected: const Duration(seconds: 10), workers: 1)
+      ..finish(took: const Duration(seconds: 2), expected: const Duration(seconds: 1));
+    expect(pool.left, const Duration(seconds: 18));
+  });
+
+  test('without earlier timings the finished tests set the pace', () {
+    final pool = PoolLoad(count: 4, expected: Duration.zero, workers: 1);
+    expect(pool.left, isNull);
+    pool.finish(took: const Duration(seconds: 2), expected: Duration.zero);
+    expect(pool.left, const Duration(seconds: 6));
+  });
+
+  test('the summary leads with failures', () {
+    final line = summaryLine(
+      passed: 3,
+      failed: 1,
+      skipped: 2,
+      took: const Duration(seconds: 4),
+      workers: 2,
+      color: false,
+    );
+    expect(line, '✗ 1 failed  ✓ 3 passed  ○ 2 skipped  in 4.0s on 2 workers');
+  });
+
+  test('durations read short', () {
+    expect(formatDuration(const Duration(milliseconds: 850)), '850ms');
+    expect(formatDuration(const Duration(milliseconds: 12300)), '12.3s');
+    expect(formatDuration(const Duration(seconds: 125)), '2m05s');
+  });
+}

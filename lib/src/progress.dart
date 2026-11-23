@@ -1,0 +1,426 @@
+/// How a run shows its progress: a live view of the running workers in an
+/// interactive terminal, one character per test elsewhere.
+library;
+
+import 'dart:async';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:shuttle/src/test_report.dart';
+
+abstract interface class Progress {
+  /// [count] more tests are queued in [pool], expected to take [expected]
+  /// summed up on its [workers].
+  void queued(int pool, int count, Duration expected, int workers);
+
+  /// [worker] started the test [name] of [file].
+  void started(int worker, String file, String name);
+
+  /// [expected] is what earlier runs took, zero when unknown.
+  void finished(
+    int worker,
+    String file,
+    String name,
+    TestOutcome outcome,
+    Duration took, {
+    required int pool,
+    required Duration expected,
+  });
+
+  /// [worker] stopped without a result that counts, like a replay.
+  void stopped(int worker);
+
+  /// A line that stays, like a failure.
+  void message(String line);
+
+  /// The run ended. The live view disappears, the summary follows.
+  void done();
+}
+
+/// The live view when stdout is a terminal that understands ANSI escapes and
+/// no CI runs, the dots otherwise.
+Progress createProgress({required int workers}) {
+  if (!isInteractiveTerminal()) {
+    return DotProgress(stdout);
+  }
+  return LiveProgress(stdout, workers: workers);
+}
+
+/// A human watches: stdout is a terminal that understands ANSI escapes,
+/// and no CI runs.
+bool isInteractiveTerminal() {
+  return stdout.hasTerminal && stdout.supportsAnsiEscapes && !Platform.environment.containsKey('CI');
+}
+
+/// The result of a run in one line, colored for a terminal.
+String summaryLine({
+  required int passed,
+  required int failed,
+  required int skipped,
+  required Duration took,
+  required int workers,
+  required bool color,
+}) {
+  String paint(String code, String text) => color ? '$code$text$_reset' : text;
+  return [
+    if (failed > 0) paint(_red, '✗ $failed failed'),
+    paint(_green, '✓ $passed passed'),
+    if (skipped > 0) paint(_yellow, '○ $skipped skipped'),
+    paint(_dim, 'in ${formatDuration(took)} on $workers workers'),
+  ].join('  ');
+}
+
+/// One character per test: `.` passed, `F` failed, `s` skipped.
+class DotProgress implements Progress {
+  DotProgress(this._out);
+
+  final IOSink _out;
+  bool _wroteDots = false;
+
+  @override
+  void queued(int pool, int count, Duration expected, int workers) {}
+
+  @override
+  void started(int worker, String file, String name) {}
+
+  @override
+  void finished(
+    int worker,
+    String file,
+    String name,
+    TestOutcome outcome,
+    Duration took, {
+    required int pool,
+    required Duration expected,
+  }) {
+    _wroteDots = true;
+    _out.write(switch (outcome) {
+      TestOutcome.passed => '.',
+      TestOutcome.failed => 'F',
+      TestOutcome.skipped => 's',
+    });
+  }
+
+  @override
+  void stopped(int worker) {}
+
+  @override
+  void message(String line) {
+    if (_wroteDots) {
+      _out.writeln();
+      _wroteDots = false;
+    }
+    _out.writeln(line);
+  }
+
+  @override
+  void done() {
+    if (_wroteDots) {
+      _out.writeln();
+    }
+  }
+}
+
+/// A progress bar and one line per worker with the test it runs, redrawn in
+/// place. Failures are printed above it as they happen.
+class LiveProgress implements Progress {
+  LiveProgress(this._out, {required this.workers}) : _start = DateTime.now() {
+    _out.write(_hideCursor);
+    _timer = Timer.periodic(const Duration(milliseconds: 80), (_) => _render());
+  }
+
+  final IOSink _out;
+
+  /// How many lines of running tests fit, at most.
+  final int workers;
+
+  Timer? _timer;
+  final DateTime _start;
+  final LiveState state = LiveState();
+  int _drawnLines = 0;
+  bool _isDone = false;
+
+  @override
+  void queued(int pool, int count, Duration expected, int workers) {
+    state.total += count;
+    state.pools[pool] = PoolLoad(count: count, expected: expected, workers: workers);
+  }
+
+  /// Short labels for worker ids, 1, 2, 3 in the order they show up.
+  final Map<int, int> _labels = {};
+
+  @override
+  void started(int worker, String file, String name) {
+    final label = _labels.putIfAbsent(worker, () => _labels.length + 1);
+    state.running[label] = RunningTest(file: file, name: name, since: DateTime.now());
+  }
+
+  @override
+  void finished(
+    int worker,
+    String file,
+    String name,
+    TestOutcome outcome,
+    Duration took, {
+    required int pool,
+    required Duration expected,
+  }) {
+    state.running.remove(_labels[worker]);
+    state.finish(outcome);
+    state.pools[pool]?.finish(took: took, expected: expected);
+    if (outcome == TestOutcome.failed) {
+      message('$_red✗$_reset $_dim$file$_reset $name $_dim(${formatDuration(took)})$_reset');
+    }
+  }
+
+  @override
+  void stopped(int worker) => state.running.remove(_labels[worker]);
+
+  @override
+  void message(String line) {
+    _clear();
+    _out.writeln(line);
+    _render();
+  }
+
+  @override
+  void done() {
+    if (_isDone) {
+      return;
+    }
+    _isDone = true;
+    _timer?.cancel();
+    _clear();
+    _out.write(_showCursor);
+  }
+
+  void _clear() {
+    if (_drawnLines == 0) {
+      return;
+    }
+    // Up to the first drawn line and clear everything below.
+    _out.write('\r\x1B[${_drawnLines}A\x1B[J');
+    _drawnLines = 0;
+  }
+
+  void _render() {
+    if (_isDone) {
+      return;
+    }
+    final width = stdout.hasTerminal ? stdout.terminalColumns : 100;
+    final height = stdout.hasTerminal ? stdout.terminalLines : 40;
+    final lines = renderLiveView(
+      state,
+      width: width,
+      maxWorkerLines: min(workers, max(1, height - 4)),
+      elapsed: DateTime.now().difference(_start),
+      now: DateTime.now(),
+    );
+    _clear();
+    _out.write('${lines.join('\n')}\n');
+    _drawnLines = lines.length;
+  }
+}
+
+/// What the live view shows.
+class LiveState {
+  int total = 0;
+  int passed = 0;
+  int failed = 0;
+  int skipped = 0;
+
+  /// The load of each pool of workers, by pool.
+  final Map<int, PoolLoad> pools = {};
+
+  /// What each worker runs, by its label.
+  final Map<int, RunningTest> running = {};
+
+  int get done => passed + failed + skipped;
+
+  void finish(TestOutcome outcome) {
+    switch (outcome) {
+      case TestOutcome.passed:
+        passed++;
+      case TestOutcome.failed:
+        failed++;
+      case TestOutcome.skipped:
+        skipped++;
+    }
+  }
+}
+
+/// The tests of one pool of workers, which only its workers can run.
+class PoolLoad {
+  PoolLoad({required this.count, required this.expected, required this.workers});
+
+  final int count;
+  final int workers;
+
+  /// What earlier runs took for the queued tests, zero for a first run.
+  final Duration expected;
+
+  int done = 0;
+  Duration expectedDone = Duration.zero;
+  Duration took = Duration.zero;
+
+  void finish({required Duration took, required Duration expected}) {
+    done++;
+    this.took += took;
+    expectedDone += expected;
+  }
+
+  /// The work left on each worker. Without earlier timings, the tests left
+  /// take as long as the finished ones on average.
+  Duration? get left {
+    if (done >= count) {
+      return Duration.zero;
+    }
+    if (expected > Duration.zero) {
+      final remaining = expected - expectedDone;
+      if (remaining.isNegative) {
+        return Duration.zero;
+      }
+      // Tests run slower or faster than last time, as fast as they did so
+      // far in this run.
+      final pace = expectedDone > Duration.zero ? took.inMicroseconds / expectedDone.inMicroseconds : 1.0;
+      return remaining * pace ~/ workers;
+    }
+    if (done == 0) {
+      return null;
+    }
+    return took * ((count - done) / done) ~/ workers;
+  }
+}
+
+class RunningTest {
+  const RunningTest({required this.file, required this.name, required this.since});
+
+  final String file;
+  final String name;
+  final DateTime since;
+}
+
+const _spinner = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+
+/// The lines of the live view, each at most [width] visible characters.
+List<String> renderLiveView(
+  LiveState state, {
+  required int width,
+  required int maxWorkerLines,
+  required Duration elapsed,
+  required DateTime now,
+}) {
+  final counts = <String>[
+    '${state.done}/${state.total}',
+    '$_green✓ ${state.passed}$_reset',
+    if (state.failed > 0) '$_red✗ ${state.failed}$_reset' else '$_dim✗ 0$_reset',
+    if (state.skipped > 0) '$_yellow○ ${state.skipped}$_reset',
+    _dim + formatDuration(elapsed) + _reset,
+  ];
+  final left = _remaining(state);
+  if (left != null) {
+    counts.add('$_dim~${formatDuration(left)} left$_reset');
+  }
+  final summary = counts.join('  ');
+  final barWidth = max(10, min(40, width - visibleLength(summary) - 12));
+  final bar = progressBar(state.done, state.total, barWidth, failed: state.failed > 0);
+  final header = ' ${_bold}shuttle$_reset  $bar  $summary';
+
+  // The longest running first, they are what a human waits for.
+  final running = state.running.entries.toList()..sort((a, b) => a.value.since.compareTo(b.value.since));
+  final frame = _spinner[(elapsed.inMilliseconds ~/ 80) % _spinner.length];
+  final lines = [truncate(header, width)];
+  for (final MapEntry(key: worker, value: test) in running.take(maxWorkerLines)) {
+    final took = now.difference(test.since);
+    final time = formatDuration(took);
+    // A test that runs long stands out.
+    final color = took > const Duration(seconds: 10) ? _yellow : _cyan;
+    final prefix = ' $color$frame$_reset $_dim${worker.toString().padLeft(2)}$_reset  ';
+    final room = width - visibleLength(prefix) - time.length - 2;
+    final label = truncate('$_dim${test.file} ›$_reset ${test.name}', max(10, room));
+    final padding = ' ' * max(1, room - visibleLength(label) + 1);
+    lines.add('$prefix$label$padding$color$time$_reset');
+  }
+  if (running.length > maxWorkerLines) {
+    lines.add('$_dim   and ${running.length - maxWorkerLines} more$_reset');
+  }
+  return lines;
+}
+
+/// The time left: the slowest pool, as tests can't move to the idle
+/// workers of another pool. Null until every busy pool has an estimate.
+Duration? _remaining(LiveState state) {
+  if (state.done == 0 || state.done >= state.total) {
+    return null;
+  }
+  var slowest = Duration.zero;
+  for (final pool in state.pools.values) {
+    final left = pool.left;
+    if (left == null) {
+      return null;
+    }
+    if (left > slowest) {
+      slowest = left;
+    }
+  }
+  return slowest;
+}
+
+/// A bar of [width] cells, green, or red once a test failed.
+String progressBar(int done, int total, int width, {required bool failed}) {
+  final fraction = total == 0 ? 0.0 : min(1.0, done / total);
+  final filled = (fraction * width).floor();
+  final color = failed ? _red : _green;
+  final rest = width - filled;
+  return '$color${'━' * filled}$_reset$_dim${'━' * rest}$_reset';
+}
+
+/// `850ms`, `12.3s` or `2m05s`.
+String formatDuration(Duration duration) {
+  if (duration < const Duration(seconds: 1)) {
+    return '${duration.inMilliseconds}ms';
+  }
+  if (duration < const Duration(minutes: 1)) {
+    return '${(duration.inMilliseconds / 1000).toStringAsFixed(1)}s';
+  }
+  final seconds = (duration.inSeconds % 60).toString().padLeft(2, '0');
+  return '${duration.inMinutes}m${seconds}s';
+}
+
+final _escape = RegExp(r'\x1B\[[0-9;]*[A-Za-z]');
+final _escapeOrCharacter = RegExp(r'\x1B\[[0-9;]*[A-Za-z]|.', unicode: true, dotAll: true);
+
+/// The length of [text] without ANSI escapes.
+int visibleLength(String text) => text.replaceAll(_escape, '').runes.length;
+
+/// [text] cut to [width] visible characters with an ellipsis, escapes kept.
+String truncate(String text, int width) {
+  if (visibleLength(text) <= width) {
+    return text;
+  }
+  final buffer = StringBuffer();
+  var visible = 0;
+  for (final match in _escapeOrCharacter.allMatches(text)) {
+    final token = match[0]!;
+    if (token.startsWith('\x1B')) {
+      buffer.write(token);
+      continue;
+    }
+    if (visible == width - 1) {
+      break;
+    }
+    buffer.write(token);
+    visible++;
+  }
+  return '$buffer…$_reset';
+}
+
+const _reset = '\x1B[0m';
+const _bold = '\x1B[1m';
+const _dim = '\x1B[2m';
+const _red = '\x1B[31m';
+const _green = '\x1B[32m';
+const _yellow = '\x1B[33m';
+const _cyan = '\x1B[36m';
+const _hideCursor = '\x1B[?25l';
+const _showCursor = '\x1B[?25h';
