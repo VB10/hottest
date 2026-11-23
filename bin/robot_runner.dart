@@ -26,12 +26,14 @@
 //          [--dart-flags=...] [--name=substring] [--force-compile] [--watch]
 //          [--all] [--exclude=test/a_test.dart,test/b_test.dart]
 //          [--fresh-worker-per-test] [--check-static-state] [--verbose]
+//          [--total-shards=N --shard-index=I] [--test-randomize-ordering-seed=random|N]
 //          [--file-reporter=json:path] [--file-reporter=junit:path]
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi' show Abi;
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math';
 
 import 'package:robot_runner/src/shared_test_variables.dart';
 import 'package:robot_runner/src/static_state.dart';
@@ -498,6 +500,9 @@ class _Options {
     required this.freshWorkerPerTest,
     required this.checkStaticState,
     required this.verbose,
+    required this.totalShards,
+    required this.shardIndex,
+    required this.seed,
     required this.fileReporters,
   });
 
@@ -514,6 +519,16 @@ class _Options {
 
     final watch = args.contains('--watch');
     final defaultWorkers = watch ? 4 : Platform.numberOfProcessors - 1;
+    final totalShards = int.parse(value('total-shards') ?? '1');
+    final shardIndex = int.parse(value('shard-index') ?? '0');
+    if (shardIndex < 0 || shardIndex >= totalShards) {
+      throw ArgumentError('--shard-index must be between 0 and ${totalShards - 1}');
+    }
+    final seed = switch (value('test-randomize-ordering-seed')) {
+      null || '0' => null,
+      'random' => Random().nextInt(1 << 32),
+      final number => int.parse(number),
+    };
     final fileReporters = [
       for (final arg in args)
         if (arg.startsWith('--file-reporter='))
@@ -536,6 +551,9 @@ class _Options {
       freshWorkerPerTest: args.contains('--fresh-worker-per-test'),
       checkStaticState: args.contains('--check-static-state'),
       verbose: args.contains('--verbose'),
+      totalShards: totalShards,
+      shardIndex: shardIndex,
+      seed: seed,
       fileReporters: fileReporters,
       // robot_kit_test.dart mixes robotTest with testWidgets, which needs a
       // different binding than the one robotTest installs in the worker.
@@ -561,6 +579,14 @@ class _Options {
   final bool checkStaticState;
 
   final bool verbose;
+
+  /// Splits the tests round-robin into [totalShards] parts and runs the
+  /// part at [shardIndex], like `flutter test --total-shards`.
+  final int totalShards;
+  final int shardIndex;
+
+  /// Runs the tests in a shuffled order instead of longest first.
+  final int? seed;
 
   final List<({String format, String path})> fileReporters;
 
@@ -961,10 +987,18 @@ class _WorkerPool {
   Future<_Worker> _spawn() => _Worker.start(_nextId++, _sdk, _dill, _options);
 
   Future<Map<int, _Result>> runAll(List<String> names, String? filter) async {
-    final queue = [
+    final selected = [
       for (var i = 0; i < names.length; i++)
         if (filter == null || names[i].contains(filter)) i,
-    ]..sort((a, b) => (_timings[names[b]] ?? 1 << 20).compareTo(_timings[names[a]] ?? 1 << 20));
+    ];
+    final queue = [for (var i = _options.shardIndex; i < selected.length; i += _options.totalShards) selected[i]];
+    final seed = _options.seed;
+    if (seed != null) {
+      stdout.writeln('Shuffling test order with --test-randomize-ordering-seed=$seed');
+      queue.shuffle(Random(seed));
+    } else {
+      queue.sort((a, b) => (_timings[names[b]] ?? 1 << 20).compareTo(_timings[names[a]] ?? 1 << 20));
+    }
     final results = <int, _Result>{};
     // The state of the worker right after a test failed in it, to compare
     // with a fresh worker in which the test passes.
