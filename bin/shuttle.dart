@@ -914,7 +914,12 @@ class _Sdk {
     }
     final flutterRoot = config['flutterRoot'] as String?;
     if (flutterRoot != null) {
-      return _Sdk.flutter(_withoutSlash(Uri.parse(flutterRoot).toFilePath()));
+      final root = _withoutSlash(Uri.parse(flutterRoot).toFilePath());
+      // A package config from another machine, or an SDK that was removed.
+      if (!File('$root/bin/flutter').existsSync()) {
+        throw _UsageException('pub get ran with the Flutter SDK at $root, which does not exist. Run flutter pub get.');
+      }
+      return _Sdk.flutter(root);
     }
     final environmentRoot = Platform.environment['FLUTTER_ROOT'];
     if (environmentRoot != null) {
