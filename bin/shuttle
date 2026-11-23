@@ -1,0 +1,24 @@
+#!/bin/sh
+# Starts shuttle as a native executable, which starts in milliseconds where
+# a Dart VM takes a few hundred to load shuttle. It is compiled again with
+# the `dart` on the PATH after a change to shuttle or to that Dart SDK.
+set -e
+root="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd -P)"
+dart="$(command -v dart)"
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/shuttle/native"
+key="$(printf '%s\n%s' "$root" "$dart" | cksum | cut -d' ' -f1)"
+exe="$cache/shuttle-$key"
+if [ ! -f "$exe.sdk" ] || [ ! -x "$exe" ] ||
+  [ -n "$(find "$root/bin" "$root/lib" "$root/pubspec.lock" "$root/.dart_tool/package_config.json" "$(cat "$exe.sdk")/version" -newer "$exe" -print 2>/dev/null | head -n 1)" ]; then
+  echo "Compiling shuttle" >&2
+  mkdir -p "$cache"
+  # The SDK of the VM that `dart` runs, also when it is a wrapper like puro's.
+  probe="$cache/sdk_probe.dart"
+  echo "import 'dart:io'; void main() => stdout.write(File(Platform.resolvedExecutable).parent.parent.path);" > "$probe"
+  "$dart" "$probe" > "$exe.sdk.$$"
+  "$dart" compile exe --packages="$root/.dart_tool/package_config.json" "$root/bin/shuttle.dart" -o "$exe.$$" > /dev/null
+  # Another shuttle starting at the same time must not run a half written file.
+  mv "$exe.sdk.$$" "$exe.sdk"
+  mv "$exe.$$" "$exe"
+fi
+SHUTTLE_ROOT="$root" SHUTTLE_DART_SDK="$(cat "$exe.sdk")" exec "$exe" "$@"

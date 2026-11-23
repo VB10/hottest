@@ -28,12 +28,16 @@ It runs the same tests as `flutter test`, with the same outcome, on the suites o
 Run it from the root of the Flutter project.
 The project needs no dependency on this package: the worker is copied next to the generated entrypoint and compiled with the project's packages.
 
-`bin/launch.dart` starts shuttle from a kernel snapshot in `~/.cache/shuttle`, compiled again after every change to shuttle.
+`bin/shuttle` starts shuttle as a native executable in `~/.cache/shuttle`, compiled with the `dart` on the `PATH` again after every change to shuttle or to that SDK.
+It starts in milliseconds, so a small package finishes before `dart test` has loaded.
+Link it into the `PATH`, for example `ln -s path/to/shuttle/bin/shuttle ~/.local/bin/shuttle`.
+A project on a newer Dart than that `dart` relaunches shuttle as a native executable of that Dart.
+`bin/launch.dart` starts it from a kernel snapshot instead, a few hundred milliseconds slower.
 Starting `bin/shuttle.dart` from source compiles it each time, which takes seconds.
 
 ```bash
 dart pub get --directory=path/to/shuttle
-dart path/to/shuttle/bin/launch.dart                                   # starts fast, takes the same flags
+path/to/shuttle/bin/shuttle                                            # starts in milliseconds, takes the same flags
 dart path/to/shuttle/bin/shuttle.dart                                  # all tests in test/
 dart path/to/shuttle/bin/shuttle.dart --name="navigates"               # tests whose name contains it
 dart path/to/shuttle/bin/shuttle.dart --watch --name="navigates"

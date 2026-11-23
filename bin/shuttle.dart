@@ -37,7 +37,6 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:ffi' show Abi;
 import 'dart:io';
-import 'dart:isolate';
 import 'dart:math';
 
 import 'package:shuttle/src/coverage.dart';
@@ -64,6 +63,10 @@ const _ignoreFile = 'test/static_state_ignore.txt';
 
 /// The package config, here or at the root of a pub workspace.
 final String _packageConfigPath = _findUp('.dart_tool/package_config.json');
+
+/// The sources of shuttle, which a snapshot or native executable runs apart
+/// from, so its launcher says where they are.
+final String shuttleRoot = Platform.environment['SHUTTLE_ROOT'] ?? File.fromUri(Platform.script).parent.parent.path;
 
 /// The lockfile, here or at the root of a pub workspace.
 final String _lockfilePath = _findUp('pubspec.lock');
@@ -119,8 +122,6 @@ Future<int?> _relaunchOnNewerDart(_Sdk sdk, List<String> args) async {
     return null;
   }
   final dart = '${sdk.dartSdk}/bin/dart';
-  // A snapshot runs from the cache, the launcher says where the sources are.
-  final shuttleRoot = Platform.environment['SHUTTLE_ROOT'] ?? File.fromUri(Platform.script).parent.parent.path;
   final home = Platform.environment['HOME'] ?? Directory.systemTemp.path;
   // One per checkout of shuttle, each resolves its own sources.
   final checkout = shuttleRoot.hashCode.toRadixString(16);
@@ -151,9 +152,10 @@ dependencies:
     dart: dart,
     shuttleRoot: shuttleRoot,
     packages: packages.path,
-    snapshot: File('${cache.path}/resolved.dill'),
+    snapshot: File('${cache.path}/shuttle'),
     args: args,
     environment: {'SHUTTLE_RELAUNCHED': 'true'},
+    native: true,
   );
 }
 
@@ -961,7 +963,10 @@ class _Sdk {
       return sdk;
     }
     if (!isFlutterProject) {
-      return _Sdk.dart(File(Platform.resolvedExecutable).parent.parent.path);
+      // A native executable is no Dart VM, its launcher says which SDK.
+      return _Sdk.dart(
+        Platform.environment['SHUTTLE_DART_SDK'] ?? File(Platform.resolvedExecutable).parent.parent.path,
+      );
     }
     final flutterRoot = config['flutterRoot'] as String?;
     if (flutterRoot != null) {
@@ -1111,10 +1116,10 @@ Future<File> _writeEntry(List<String> testFiles, {required _Sdk sdk}) async {
   Directory(_outDir).createSync(recursive: true);
   // The worker compiles with the project's packages, so the project needs no
   // dependency on this package.
-  final worker = await Isolate.resolvePackageUri(Uri.parse('package:shuttle/src/worker.dart'));
-  _writeIfChanged(File('$_outDir/worker.dart'), '$languageVersion\n${File.fromUri(worker!).readAsStringSync()}');
-  final hybrid = worker.resolve('hybrid.dart');
-  _writeIfChanged(File('$_outDir/hybrid.dart'), '$languageVersion\n${File.fromUri(hybrid).readAsStringSync()}');
+  for (final name in const ['worker.dart', 'hybrid.dart']) {
+    final source = File('$shuttleRoot/lib/src/$name').readAsStringSync();
+    _writeIfChanged(File('$_outDir/$name'), '$languageVersion\n$source');
+  }
 
   // Like flutter test, each file gets the closest flutter_test_config.dart
   // in its directory or above, up to the project.

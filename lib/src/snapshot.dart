@@ -1,11 +1,11 @@
 import 'dart:io';
 
-/// Runs `bin/shuttle.dart` of [shuttleRoot] with [dart] from the kernel
-/// [snapshot], and returns its exit code.
+/// Runs `bin/shuttle.dart` of [shuttleRoot] with [dart] from [snapshot], and
+/// returns its exit code.
 ///
-/// Compiling shuttle from source takes seconds on every start, the snapshot
-/// starts in a fraction. It is compiled again when a source of shuttle or
-/// [packages] changed.
+/// Compiling shuttle from source takes seconds on every start, a kernel
+/// snapshot starts in a few hundred milliseconds, a [native] executable in a
+/// few. It is compiled again when a source of shuttle or [packages] changed.
 Future<int> runShuttleSnapshot({
   required String dart,
   required String shuttleRoot,
@@ -13,6 +13,7 @@ Future<int> runShuttleSnapshot({
   required File snapshot,
   required List<String> args,
   Map<String, String> environment = const {},
+  bool native = false,
 }) async {
   final stamp = File('${snapshot.path}.stamp');
   final fingerprint = _fingerprintOf(shuttleRoot, packages);
@@ -23,7 +24,7 @@ Future<int> runShuttleSnapshot({
     final partial = '${snapshot.path}.$pid';
     final compile = await Process.run(dart, [
       'compile',
-      'kernel',
+      if (native) 'exe' else 'kernel',
       '--packages=$packages',
       '$shuttleRoot/bin/shuttle.dart',
       '-o',
@@ -39,10 +40,18 @@ Future<int> runShuttleSnapshot({
     stamp.writeAsStringSync(fingerprint);
   }
   final process = await Process.start(
-    dart,
-    ['--packages=$packages', snapshot.path, ...args],
+    native ? snapshot.path : dart,
+    [
+      if (!native) ...['--packages=$packages', snapshot.path],
+      ...args,
+    ],
     mode: ProcessStartMode.inheritStdio,
-    environment: {'SHUTTLE_ROOT': shuttleRoot, ...environment},
+    environment: {
+      'SHUTTLE_ROOT': shuttleRoot,
+      // A native executable is no Dart VM that knows its SDK.
+      'SHUTTLE_DART_SDK': File(dart).parent.parent.path,
+      ...environment,
+    },
   );
   return process.exitCode;
 }
