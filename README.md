@@ -2,6 +2,7 @@
 
 Runs the tests of a Flutter project in warm `flutter_tester` workers instead of one process per file.
 A Dart package without `flutter_test` runs on warm Dart VM workers instead, with the Dart SDK that runs shuttle.
+It runs the same tests as `flutter test`, with the same outcome, on the suites of 20 popular Flutter packages.
 
 - Compiles one entrypoint with all test files, only when a source changed, and incrementally.
 - Hands out single tests to warm workers, longest first, so one long file no longer sets the wall time.
@@ -33,7 +34,19 @@ dart path/to/shuttle/bin/shuttle.dart --watch --name="navigates"
 dart path/to/shuttle/bin/shuttle.dart --check-static-state             # audit shared state
 dart path/to/shuttle/bin/shuttle.dart --exclude=test/a_test.dart       # leave out files
 dart path/to/shuttle/bin/shuttle.dart test/widgets test/a_test.dart     # only these files and directories
+dart path/to/shuttle/bin/shuttle.dart --isolate-files                  # a fresh worker per file
+dart path/to/shuttle/bin/shuttle.dart --sdk="puro flutter"             # another SDK
 ```
+
+It finds the project's packages in `.dart_tool/package_config.json` here or in a parent folder, so packages of a pub workspace work too.
+
+Flutter tests run with the Flutter SDK that pub get ran with, Dart tests with the Dart SDK that runs shuttle.
+`--sdk` picks another one: a Flutter or Dart SDK folder, a `flutter` or `dart` binary, or a command like `puro flutter`.
+It refuses a Flutter SDK other than the one pub get ran with, since the packages would not compile with it.
+
+Every file is set up like `flutter test` does it.
+Its golden files compare next to the file, its closest `flutter_test_config.dart` wraps its tests, and `@TestOn` and `testOn` leave out tests for other platforms.
+A file that does not compile fails as `loading <file>`, and the other files still run.
 
 The runner bundles the assets into `build/unit_test_assets` with a trivial `flutter test` run, only when `pubspec.yaml`, the lockfile or an asset changed.
 In `--watch`, a changed asset restarts compiler and workers, which rebundles it.
@@ -87,3 +100,7 @@ A test that fails in a shared worker and passes in a fresh one gets a report lik
 Fields the harness resets for every test on purpose go in `test/static_state_ignore.txt`, one prefix of the qualified name per line.
 
 Both checks are shallow: a change deep inside an object graph is invisible.
+
+A suite built on singletons, which every file sets up its own way, needs `--isolate-files`.
+Each file then runs in a fresh worker of its own, like `flutter test` runs it, while the next one starts.
+It keeps the compile cache and the warm start, but runs the files of a worker one after another.
