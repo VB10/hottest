@@ -1,0 +1,165 @@
+import 'dart:async';
+import 'dart:math';
+
+/// Hands out tests file by file, like `dart test` runs every file in one
+/// isolate: a worker claims a file and runs its tests in order, so the
+/// file's `setUpAll` and lazily created state run once, and tests that rely
+/// on the tests before them in their file see them.
+///
+/// Once every file is claimed, an idle worker takes tests from the end of
+/// the file with the most time left, unless setting the file up again costs
+/// more than half of that time. Setting up is what the first test of a file
+/// in a worker takes: its setUpAll, and state its tests create lazily. A
+/// file is only shared after its first test reported that.
+class FileScheduler {
+  /// [testsByFile] in the order to claim the files, each in the order to
+  /// run its tests. [expectedMs] is how long a test took last time, null for
+  /// a new one, which counts as long as the file's tests took so far.
+  FileScheduler(Map<String, List<int>> testsByFile, {required this._expectedMs})
+    : _remaining = {
+        for (final MapEntry(:key, :value) in testsByFile.entries) key: [...value],
+      },
+      _unclaimed = testsByFile.keys.toList(),
+      _left = testsByFile.values.fold(0, (sum, tests) => sum + tests.length);
+
+  final Map<String, List<int>> _remaining;
+  final List<String> _unclaimed;
+  final int? Function(int index) _expectedMs;
+  int _left;
+
+  /// The file each worker claimed.
+  final Map<int, String> _owner = {};
+
+  /// The files each worker ran a test of, so their setUpAll already ran.
+  final Map<int, Set<String>> _setUp = {};
+
+  /// What the first test of a file in a worker took.
+  final Map<String, int> _setUpMs = {};
+
+  /// Tests that were the first of their file in their worker.
+  final Set<int> _firsts = {};
+
+  /// How long the tests of a file took that were not the first in their
+  /// worker, as their sum and count.
+  final Map<String, ({int ms, int count})> _ran = {};
+
+  /// The file of every test handed out.
+  final Map<int, String> _fileOf = {};
+
+  var _changed = Completer<void>();
+  final _drained = Completer<void>();
+
+  /// Whether every test was handed out.
+  bool get isDrained => _left == 0;
+
+  /// Completes when a test finished or the last one was handed out, when a
+  /// worker without a test may find one.
+  ///
+  /// Workers are slots: a replacement worker continues the file of the
+  /// worker it replaced.
+  Future<void> get changed => _changed.future;
+
+  /// Completes once every test was handed out.
+  Future<void> get drained {
+    if (isDrained && !_drained.isCompleted) {
+      _drained.complete();
+    }
+    return _drained.future;
+  }
+
+  /// The next test for [worker], or null when none is free for it right now.
+  int? next(int worker) {
+    final owned = _owner[worker];
+    if (owned != null && _remaining[owned]!.isNotEmpty) {
+      return _take(worker, owned, _remaining[owned]!.removeAt(0));
+    }
+    while (_unclaimed.isNotEmpty) {
+      final file = _unclaimed.removeAt(0);
+      if (_remaining[file]!.isEmpty) {
+        continue;
+      }
+      _owner[worker] = file;
+      return _take(worker, file, _remaining[file]!.removeAt(0));
+    }
+    final file = _fileToShare(worker);
+    if (file == null) {
+      return null;
+    }
+    return _take(worker, file, _remaining[file]!.removeLast());
+  }
+
+  /// Records that a test finished after [ms].
+  void finished(int index, {required int ms}) {
+    final file = _fileOf[index];
+    if (file == null) {
+      return _notify();
+    }
+    if (_firsts.contains(index)) {
+      _setUpMs.update(file, (before) => max(before, ms), ifAbsent: () => ms);
+    } else {
+      final ran = _ran[file] ?? (ms: 0, count: 0);
+      _ran[file] = (ms: ran.ms + ms, count: ran.count + 1);
+    }
+    _notify();
+  }
+
+  int _take(int worker, String file, int index) {
+    _left--;
+    _fileOf[index] = file;
+    if ((_setUp[worker] ??= {}).add(file)) {
+      _firsts.add(index);
+    }
+    if (isDrained) {
+      _notify();
+      drained;
+    }
+    return index;
+  }
+
+  String? _fileToShare(int worker) {
+    String? best;
+    var bestGain = 0;
+    for (final MapEntry(key: file, value: tests) in _remaining.entries) {
+      if (tests.length < 2) {
+        continue;
+      }
+      final setUpMs = _setUpMs[file];
+      // Its first test is still running, sharing it might repeat an
+      // expensive set up.
+      if (setUpMs == null) {
+        continue;
+      }
+      final leftMs = _leftMs(file, tests);
+      if (leftMs == null) {
+        continue;
+      }
+      final costMs = (_setUp[worker]?.contains(file) ?? false) ? 0 : setUpMs;
+      final gain = leftMs - 2 * costMs;
+      if (gain > bestGain) {
+        best = file;
+        bestGain = gain;
+      }
+    }
+    return best;
+  }
+
+  /// How long [tests] of [file] take, null when nothing says so yet.
+  int? _leftMs(String file, List<int> tests) {
+    final ran = _ran[file];
+    var sum = 0;
+    for (final index in tests) {
+      final expected = _expectedMs(index) ?? (ran == null ? null : ran.ms ~/ ran.count);
+      if (expected == null) {
+        return null;
+      }
+      sum += expected;
+    }
+    return sum;
+  }
+
+  void _notify() {
+    final changed = _changed;
+    _changed = Completer<void>();
+    changed.complete();
+  }
+}

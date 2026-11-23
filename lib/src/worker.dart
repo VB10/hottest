@@ -312,6 +312,7 @@ Future<void> _runWorker(
     final output = StringBuffer();
     final stopwatch = Stopwatch()..start();
     final errors = _currentErrors = <String>[];
+    final setUpAllWatch = Stopwatch();
     for (var i = 0; i < groups.length; i++) {
       final group = groups[i];
       if (!setUpAllDone.add(group)) {
@@ -319,7 +320,9 @@ Future<void> _runWorker(
       }
       final setUpAll = group.setUpAll;
       if (setUpAll != null) {
+        setUpAllWatch.start();
         errors.addAll(await runLive(setUpAll, groups.sublist(0, i + 1), output));
+        setUpAllWatch.stop();
       }
       final tearDownAll = group.tearDownAll;
       if (tearDownAll != null) {
@@ -335,6 +338,7 @@ Future<void> _runWorker(
     send('RESULT', {
       'index': index,
       'ms': stopwatch.elapsedMilliseconds,
+      'setUpAllMs': setUpAllWatch.elapsedMilliseconds,
       'errors': errors,
       if (errors.isNotEmpty) 'output': output.toString(),
     });
