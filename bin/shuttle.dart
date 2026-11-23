@@ -46,6 +46,7 @@ import 'package:shuttle/src/retained_initializers.dart';
 import 'package:shuttle/src/shared_test_variables.dart';
 import 'package:shuttle/src/snapshot.dart';
 import 'package:shuttle/src/static_state.dart';
+import 'package:shuttle/src/test_on.dart';
 import 'package:shuttle/src/test_report.dart';
 import 'package:vm_service/vm_service.dart' as vm;
 import 'package:vm_service/vm_service_io.dart' as vm_io;
@@ -1030,7 +1031,8 @@ List<String> _testFiles(_Options options) {
       ).listSync(recursive: true).whereType<File>().map((f) => f.path).where((p) => p.endsWith('_test.dart')),
     );
   }
-  return files.difference(options.excludes).toList()..sort();
+  return files.difference(options.excludes).where((file) => runsOnThisVm(File(file).readAsStringSync())).toList()
+    ..sort();
 }
 
 /// Writes the entrypoint that imports [testFiles], next to the worker.
@@ -1225,7 +1227,17 @@ Future<bool> _ensureTestAssets(_Sdk sdk) async {
   // test files, so a missing one skips the compile and the tester, and fails
   // only after the bundle is written.
   const missing = '$_outDir/bundle_assets_only_test.dart';
+  // Every flutter command migrates analysis_options.yaml, bundling the assets
+  // for shuttle must not change the project's files.
+  final analysisOptions = File('analysis_options.yaml');
+  final options = analysisOptions.existsSync() ? analysisOptions.readAsBytesSync() : null;
   final result = await Process.run(sdk.flutter, ['test', '--no-pub', missing]);
+  if (options != null) {
+    final isChanged = !analysisOptions.existsSync() || !_sameBytes(analysisOptions.readAsBytesSync(), options);
+    if (isChanged) {
+      analysisOptions.writeAsBytesSync(options);
+    }
+  }
   // flutter leaves a bundle that is up to date untouched.
   final bundled = File('$_testAssets/AssetManifest.bin').existsSync();
   final output = '${result.stdout}\n${result.stderr}';
@@ -1233,6 +1245,18 @@ Future<bool> _ensureTestAssets(_Sdk sdk) async {
     throw ProcessException(sdk.flutter, ['test', '--no-pub', missing], output, result.exitCode);
   }
   fingerprintFile.writeAsStringSync(_assetFingerprint());
+  return true;
+}
+
+bool _sameBytes(List<int> a, List<int> b) {
+  if (a.length != b.length) {
+    return false;
+  }
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) {
+      return false;
+    }
+  }
   return true;
 }
 

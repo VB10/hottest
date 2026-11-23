@@ -60,6 +60,30 @@ final Set<String>? _ownFiles = Platform.environment['SHUTTLE_FILES']?.split('\n'
 /// installed. Their tests run in other workers.
 final Set<String> _otherBinding = {};
 
+/// Test files that use the Flutter test binding, by what they declare.
+final Set<String> _bindingFiles = {};
+
+final _bindingInSource = RegExp('testWidgets|WidgetTester|TestWidgetsFlutterBinding|ensureInitialized');
+final Map<String, bool> _usesBinding = {};
+
+/// Whether the test file at [path] uses the Flutter test binding. flutter
+/// test runs every file in an isolate of its own, so only a file that
+/// installs the binding gets its mocked HTTP client. A worker keeps one
+/// binding for all files. Any doubt counts as using it, so a widget test
+/// never reaches the real network.
+bool _fileUsesBinding(String path) {
+  return _usesBinding[path] ??= () {
+    if (_bindingFiles.contains(path)) {
+      return true;
+    }
+    final source = File('test/$path');
+    return !source.existsSync() || _bindingInSource.hasMatch(source.readAsStringSync());
+  }();
+}
+
+/// Creates real HTTP clients, as without any override.
+class _RealHttp extends HttpOverrides {}
+
 /// Whether this worker declares the test file at [path].
 bool ownsFile(String path) => _ownFiles?.contains(path) ?? true;
 
@@ -121,6 +145,13 @@ Future<void> _runWorker(
         if (!entry.metadata.testOn.evaluate(_platform)) {
           continue;
         }
+        // testWidgets declares its tests with the binding's fixed timeout,
+        // a plain test scales the default one.
+        final file = groups.elementAtOrNull(1)?.name;
+        final hasFixedTimeout = entry.metadata.timeout.scaleFactor == null;
+        if (file != null && hasFixedTimeout) {
+          _bindingFiles.add(file);
+        }
         tests.add((test: entry, groups: groups));
       }
     }
@@ -134,7 +165,7 @@ Future<void> _runWorker(
   final setUpAllDone = <Group>{};
   final tearDownAlls = <({Test test, List<Group> groups})>[];
 
-  Future<List<String>> runLive(Test test, List<Group> groups, StringBuffer output) async {
+  Future<List<String>> runLiveTest(Test test, List<Group> groups, StringBuffer output) async {
     final liveTest = test.load(suite, groups: groups);
     final errors = <String>[];
     liveTest.onMessage.listen((message) => output.writeln(message.text));
@@ -145,6 +176,18 @@ Future<void> _runWorker(
       return const [];
     }
     return errors.isEmpty ? ['failed without error (${liveTest.state.result})'] : errors;
+  }
+
+  Future<List<String>> runLive(Test test, List<Group> groups, StringBuffer output) async {
+    final file = groups.elementAtOrNull(1)?.name;
+    // The binding mocks HTTP for every file once it is installed.
+    final isMocked = HttpOverrides.current != null;
+    if (isMocked && file != null) {
+      if (!_fileUsesBinding(file)) {
+        return HttpOverrides.runWithHttpOverrides(() => runLiveTest(test, groups, output), _RealHttp());
+      }
+    }
+    return runLiveTest(test, groups, output);
   }
 
   void send(String type, Object payload) {
