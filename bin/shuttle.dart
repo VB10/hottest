@@ -43,6 +43,7 @@ import 'package:shuttle/src/coverage.dart';
 import 'package:shuttle/src/cpu_profile.dart';
 import 'package:shuttle/src/dart_version.dart';
 import 'package:shuttle/src/file_scheduler.dart';
+import 'package:shuttle/src/package_kernels.dart';
 import 'package:shuttle/src/progress.dart';
 import 'package:shuttle/src/retained_initializers.dart';
 import 'package:shuttle/src/shared_test_variables.dart';
@@ -258,9 +259,21 @@ Future<int> _runOnce(_Options options) async {
   phase = Stopwatch()..start();
   var broken = const <String, String>{};
   final kernelCache = _KernelCache(sdk, options)..restoreTimings();
-  var fromCache = false;
+  var compileLabel = 'compile (cached)';
+  Future<void>? cachingPackages;
   if (!upToDate) {
-    fromCache = !dill.existsSync() && kernelCache.restore(dill);
+    compileLabel = 'compile';
+    final packageKernels = _PackageKernels.load(sdk, options);
+    if (!dill.existsSync()) {
+      if (kernelCache.restore(dill)) {
+        compileLabel = 'compile (from ~/.cache)';
+      } else if (packageKernels != null) {
+        final seeded = packageKernels.seed(dill);
+        if (seeded > 0) {
+          compileLabel = 'compile ($seeded cached packages)';
+        }
+      }
+    }
     final compiled = await _compileTestFiles(sdk, dill, options, testFiles);
     final compiler = compiled.compiler;
     broken = compiled.broken;
@@ -268,9 +281,9 @@ Future<int> _runOnce(_Options options) async {
     sourcesFile.writeAsStringSync(compiler.sourcePaths.join('\n'));
     fingerprintFile.writeAsStringSync(_fingerprint(sourcesFile)!);
     kernelCache.store(dill);
+    cachingPackages = packageKernels?.fill(sdk, options, entry: compiled.entry, sources: compiler.sourcePaths);
   }
-  phases[upToDate ? 'compile (cached)' : (fromCache ? 'compile (from ~/.cache)' : 'compile')] =
-      phase.elapsedMilliseconds;
+  phases[compileLabel] = phase.elapsedMilliseconds;
 
   phase = Stopwatch()..start();
   final bundled = await assetsRebuilt;
@@ -329,6 +342,11 @@ Future<int> _runOnce(_Options options) async {
             },
         ]),
       );
+  }
+  if (cachingPackages != null) {
+    phase = Stopwatch()..start();
+    await cachingPackages;
+    phases['cache packages'] = phase.elapsedMilliseconds;
   }
   _report(names, results);
   _reportBroken(broken);
@@ -1493,17 +1511,23 @@ Future<({_FrontendServer compiler, File entry, Map<String, String> broken})> _co
   }
 }
 
-/// Kernel of an earlier compile of a project with the same dependencies, in
-/// `~/.cache/shuttle/kernel`, for a build directory without one, like on CI.
+/// Kernel of an earlier compile of this checkout with the same dependencies,
+/// in `~/.cache/shuttle/kernel`, for a build directory without one, like on
+/// CI.
 ///
 /// The frontend server starts from it and compiles the sources whose content
-/// changed, usually only the project's, so the SDK and the packages it
-/// depends on compile once per lockfile instead of once per checkout.
-/// Caching that directory on CI, next to the pub cache, keeps it there.
+/// changed, usually a few of the project's. Another checkout starts from the
+/// package kernels instead, see [_PackageKernels]. Caching `~/.cache/shuttle`
+/// on CI, next to the pub cache, keeps both there.
 class _KernelCache {
-  _KernelCache(_Sdk sdk, _Options options) : _file = File(_kernelCachePath(sdk, options));
+  _KernelCache(_Sdk sdk, _Options options)
+    : _file = File(_kernelCachePath(sdk, options, checkout: true)),
+      _timings = File(_kernelCachePath(sdk, options, checkout: false));
 
   final File _file;
+
+  /// The tests take as long in any checkout, so their timings are shared.
+  final File _timings;
 
   /// Copies the cached kernel to [dill], false when there is none.
   bool restore(File dill) {
@@ -1525,7 +1549,7 @@ class _KernelCache {
 
   void restoreTimings() {
     for (final name in _timingFiles) {
-      final cached = File('${_file.path}.$name');
+      final cached = File('${_timings.path}.$name');
       final own = File('$_outDir/$name');
       if (own.existsSync() || !cached.existsSync()) {
         continue;
@@ -1546,9 +1570,10 @@ class _KernelCache {
         continue;
       }
       try {
-        final temporary = File('${_file.path}.$name.$pid');
+        final temporary = File('${_timings.path}.$name.$pid');
+        temporary.parent.createSync(recursive: true);
         own.copySync(temporary.path);
-        temporary.renameSync('${_file.path}.$name');
+        temporary.renameSync('${_timings.path}.$name');
       } on FileSystemException {
         // The next cold run orders the tests by declaration instead.
       }
@@ -1571,6 +1596,242 @@ class _KernelCache {
   }
 }
 
+/// The kernel of each package in `~/.cache/shuttle/packages`, for a checkout
+/// that has no kernel of its own yet: a worktree, a fresh clone, another
+/// project on the same SDK.
+///
+/// The compile starts from the kernels of the packages it depends on and
+/// compiles only the project, see package_kernels.dart for when a kernel can
+/// be reused. The frontend server still checks every library against its
+/// source, so a kernel that went stale costs time, not correctness.
+class _PackageKernels {
+  _PackageKernels._(this._directory, this._pinned, this._keys, this._order, this._roots, this._config);
+
+  final Directory _directory;
+
+  /// Packages that a version and the SDK pin, which are the same in many
+  /// checkouts and projects, unlike the project's own path dependencies.
+  final Set<String> _pinned;
+  final Map<String, String> _keys;
+
+  /// Every package after its dependencies, the order their kernels load in.
+  final List<String> _order;
+  final Set<String> _roots;
+  final _PackageConfig _config;
+
+  static _PackageKernels? load(_Sdk sdk, _Options options) {
+    final graphFile = File('${File(_packageConfigPath).parent.path}/package_graph.json');
+    if (!graphFile.existsSync()) {
+      return null;
+    }
+    try {
+      final json = jsonDecode(graphFile.readAsStringSync()) as Map;
+      final config = _PackageConfig.load();
+      final graph = packageGraph(json);
+      final unpinned = {for (final name in graph.keys) name: _unpinnedFiles(sdk, config, name)};
+      final nodes = {
+        for (final MapEntry(key: name, value: node) in graph.entries)
+          name: PackageNode(version: node.version, dependencies: node.dependencies, files: unpinned[name] ?? ''),
+      };
+      final compile = [sdk.frontendServer, ..._compileFlags(sdk, options)].join(' ');
+      final home = Platform.environment['HOME'] ?? Directory.systemTemp.path;
+      final cache = Platform.environment['XDG_CACHE_HOME'] ?? '$home/.cache';
+      final roots = {...(json['roots'] as List? ?? const []).cast<String>()};
+      return _PackageKernels._(
+        Directory('$cache/shuttle/packages'),
+        {
+          for (final MapEntry(key: name, value: files) in unpinned.entries)
+            if (files == null) name,
+        },
+        packageKernelKeys(compile, nodes),
+        dependencyOrder(nodes),
+        roots,
+        config,
+      );
+    } on Object catch (error, stackTrace) {
+      stderr.writeln('Package kernels are off, the package graph could not be read: $error\n$stackTrace');
+      return null;
+    }
+  }
+
+  /// A path dependency is left to the compile: its kernel names its files
+  /// by the path of the checkout it was compiled in, and starting another
+  /// checkout from it made the compile take as long as without any.
+  bool _isCacheable(String name) => _pinned.contains(name) && !_roots.contains(name);
+
+  /// The cached kernels of [name], newest first. Each holds the libraries
+  /// one program reached, listed next to it.
+  List<File> _variantsOf(String name) {
+    final key = _keys[name];
+    if (!_isCacheable(name) || !_directory.existsSync()) {
+      return const [];
+    }
+    final prefix = '${_directory.path}/$name-$key-';
+    return _directory.listSync().whereType<File>().where((it) {
+      return it.path.startsWith(prefix) && it.path.endsWith('.dilp');
+    }).toList()..sort((a, b) => b.statSync().modified.compareTo(a.statSync().modified));
+  }
+
+  /// Writes the newest cached kernel of every package into [dill], to start
+  /// the compile from, and returns how many there were.
+  ///
+  /// The compile adds the libraries a kernel lacks from source.
+  int seed(File dill) {
+    final cached = [for (final name in _order) ..._variantsOf(name).take(1)];
+    if (cached.isEmpty) {
+      return 0;
+    }
+    try {
+      dill.parent.createSync(recursive: true);
+      final out = dill.openSync(mode: FileMode.write);
+      try {
+        for (final kernel in cached) {
+          out.writeFromSync(kernel.readAsBytesSync());
+          // Marks it used, so pruning keeps it.
+          kernel.setLastModifiedSync(DateTime.now());
+        }
+      } finally {
+        out.closeSync();
+      }
+      return cached.length;
+    } on FileSystemException {
+      if (dill.existsSync()) {
+        dill.deleteSync();
+      }
+      return 0;
+    }
+  }
+
+  /// Caches the kernels of the packages in [sources] that no cached kernel
+  /// covers, from a compile of the whole program split by package.
+  ///
+  /// A split kernel holds the libraries of its package that its program
+  /// reached, so one covers this program when it has all of those.
+  /// Compiling only the packages that lack one, against the kernels of the
+  /// others, crashes the frontend server of Flutter 3.47.
+  ///
+  /// Runs at a low priority while the tests run, it repeats the compile that
+  /// just ran, which only pays off for the next checkout.
+  Future<void> fill(_Sdk sdk, _Options options, {required File entry, required Iterable<String> sources}) async {
+    final used = <String, Set<String>>{};
+    for (final uri in sources.map(_config.importUri)) {
+      if (uri.isScheme('package')) {
+        final name = uri.pathSegments.first;
+        // The project itself compiles anyway, it changes all the time.
+        if (_isCacheable(name)) {
+          (used[name] ??= {}).add('$uri');
+        }
+      }
+    }
+    final missing = {
+      for (final MapEntry(key: name, value: libraries) in used.entries)
+        if (!_variantsOf(name).any((kernel) => _librariesOf(kernel).containsAll(libraries))) name,
+    };
+    if (missing.isEmpty) {
+      return;
+    }
+    final temporary = Directory('${_directory.path}/compiling-$pid');
+    try {
+      temporary.createSync(recursive: true);
+      final arguments = [
+        sdk.frontendServer,
+        ..._compileFlags(sdk, options),
+        '--split-output-by-packages',
+        '--packages',
+        _packageConfigPath,
+        '--output-dill',
+        '${temporary.path}/program.dill',
+        entry.path,
+      ];
+      final ProcessResult result;
+      if (Platform.isWindows) {
+        result = await Process.run(sdk.aotRuntime, arguments);
+      } else {
+        result = await Process.run('nice', ['-n', '10', sdk.aotRuntime, ...arguments]);
+      }
+      if (result.exitCode != 0) {
+        // The compile of the tests reports its own errors, these kernels are
+        // only for the next checkout.
+        final output = '${result.stdout}${result.stderr}'.trim().split('\n').take(5).join('\n');
+        stderr.writeln('Could not cache the kernels of ${missing.length} packages:\n$output');
+        return;
+      }
+      for (final name in missing) {
+        final kernel = File('${temporary.path}/program.dill-$name.dilp');
+        if (!kernel.existsSync()) {
+          continue;
+        }
+        final libraries = used[name]!.toList()..sort();
+        final target = '${_directory.path}/$name-${_keys[name]}-${stableHash(libraries)}.dilp';
+        // The list first, a kernel without one would count as empty.
+        File('${kernel.path}.libraries').writeAsStringSync(libraries.join('\n'));
+        File('${kernel.path}.libraries').renameSync('$target.libraries');
+        kernel.renameSync(target);
+      }
+      _keepRecentPackageKernels(_directory, maxBytes: 4 << 30);
+    } on Object catch (error, stackTrace) {
+      stderr.writeln('Could not cache the kernels of ${missing.length} packages: $error\n$stackTrace');
+    } finally {
+      if (temporary.existsSync()) {
+        temporary.deleteSync(recursive: true);
+      }
+    }
+  }
+}
+
+/// What a version does not pin, the files of a path or git dependency, by
+/// their content and their path in the package, so another checkout of it
+/// shares the kernel. Null for a package that its version and the SDK pin.
+String? _unpinnedFiles(_Sdk sdk, _PackageConfig config, String name) {
+  final package = config._packages.where((it) => it.name == name).firstOrNull;
+  if (package == null) {
+    return null;
+  }
+  // shortcut: a hosted package is recognized by its pub cache folder, which
+  // is how pub lays it out today.
+  if (package.root.contains('${Platform.pathSeparator}hosted${Platform.pathSeparator}')) {
+    return null;
+  }
+  // The SDK is part of every key already.
+  final isInSdk = sdk.flutterRoot != null && package.root.startsWith(sdk.flutterRoot!);
+  if (isInSdk) {
+    return null;
+  }
+  final lib = Directory(package.lib);
+  if (!lib.existsSync()) {
+    return null;
+  }
+  final files = [
+    for (final file in lib.listSync(recursive: true).whereType<File>())
+      if (file.path.endsWith('.dart'))
+        stableHash([file.path.substring(lib.path.length), String.fromCharCodes(file.readAsBytesSync())]),
+  ]..sort();
+  return stableHash(files);
+}
+
+/// The libraries a cached package kernel holds.
+Set<String> _librariesOf(File kernel) {
+  final list = File('${kernel.path}.libraries');
+  return list.existsSync() ? list.readAsLinesSync().toSet() : const {};
+}
+
+/// Deletes the least recently used package kernels beyond [maxBytes].
+void _keepRecentPackageKernels(Directory directory, {required int maxBytes}) {
+  final kernels = directory.listSync().whereType<File>().where((it) => it.path.endsWith('.dilp')).toList()
+    ..sort((a, b) => b.statSync().modified.compareTo(a.statSync().modified));
+  var bytes = 0;
+  for (final kernel in kernels) {
+    bytes += kernel.lengthSync();
+    if (bytes > maxBytes) {
+      kernel.deleteSync();
+      final libraries = File('${kernel.path}.libraries');
+      if (libraries.existsSync()) {
+        libraries.deleteSync();
+      }
+    }
+  }
+}
+
 /// Deletes all but the [count] newest kernels in [directory], each takes a
 /// few hundred megabytes, with the timings that belong to them.
 void _keepNewestKernels(Directory directory, int count) {
@@ -1586,27 +1847,20 @@ void _keepNewestKernels(Directory directory, int count) {
 }
 
 /// One kernel per SDK, compile options and lockfile.
-String _kernelCachePath(_Sdk sdk, _Options options) {
+String _kernelCachePath(_Sdk sdk, _Options options, {required bool checkout}) {
   final home = Platform.environment['HOME'] ?? Directory.systemTemp.path;
   final cache = Platform.environment['XDG_CACHE_HOME'] ?? '$home/.cache';
   final lockfile = File(_lockfilePath);
-  final key = _stableHash([
+  final key = stableHash([
+    // The kernel names the project's files by their path, so another
+    // checkout starts from the package kernels instead of replacing this one.
+    if (checkout) Directory.current.path,
     sdk.frontendServer,
     if (sdk.isFlutter) sdk.trackingFlag,
     options.dillSuffix,
     if (lockfile.existsSync()) lockfile.readAsStringSync(),
   ]);
   return '$cache/shuttle/kernel/$key.dill';
-}
-
-/// FNV-1a, the same in every run, unlike [String.hashCode].
-String _stableHash(List<String> parts) {
-  var hash = 0xcbf29ce484222325;
-  for (final unit in parts.join('\u0000').codeUnits) {
-    hash ^= unit;
-    hash *= 0x100000001b3;
-  }
-  return (hash >>> 32).toRadixString(16) + (hash & 0xFFFFFFFF).toRadixString(16).padLeft(8, '0');
 }
 
 /// Prints why the [broken] test files don't compile.
@@ -1619,6 +1873,31 @@ void _reportBroken(Map<String, String> broken) {
 }
 
 /// The incremental frontend server, kept alive across recompiles.
+/// How the tests compile, the same for the incremental compile and the
+/// package kernels, which are only valid for the flags they were built with.
+List<String> _compileFlags(_Sdk sdk, _Options options) {
+  return [
+    if (sdk.isFlutter) ...[
+      '--sdk-root',
+      sdk.patchedSdk,
+      '--target=flutter',
+      sdk.trackingFlag,
+      // The widget inspector turns every presented error into JSON for an
+      // IDE, which nobody reads in a test run.
+      '-Dflutter.inspector.structuredErrors=false',
+    ] else ...[
+      '--sdk-root',
+      '${sdk.dartSdk}/lib/_internal/',
+      '--platform=${sdk.vmPlatform}',
+      '--target=vm',
+    ],
+    '-Ddart.vm.profile=false',
+    '-Ddart.vm.product=false',
+    if (options.asserts) '--enable-asserts',
+    for (final define in options.dartDefines) '-D$define',
+  ];
+}
+
 class _FrontendServer {
   _FrontendServer._(this._process) {
     _process.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen(_onLine);
@@ -1637,27 +1916,10 @@ class _FrontendServer {
   static Future<_FrontendServer> start(_Sdk sdk, File dill, _Options options) async {
     final process = await Process.start(sdk.aotRuntime, [
       sdk.frontendServer,
-      if (sdk.isFlutter) ...[
-        '--sdk-root',
-        sdk.patchedSdk,
-        '--target=flutter',
-        sdk.trackingFlag,
-        // The widget inspector turns every presented error into JSON for an
-        // IDE, which nobody reads in a test run.
-        '-Dflutter.inspector.structuredErrors=false',
-      ] else ...[
-        '--sdk-root',
-        '${sdk.dartSdk}/lib/_internal/',
-        '--platform=${sdk.vmPlatform}',
-        '--target=vm',
-      ],
+      ..._compileFlags(sdk, options),
       '--incremental',
       // Lists every source it reads, so the runner can watch them.
       '--print-incremental-dependencies',
-      '-Ddart.vm.profile=false',
-      '-Ddart.vm.product=false',
-      if (options.asserts) '--enable-asserts',
-      for (final define in options.dartDefines) '-D$define',
       '--packages',
       _packageConfigPath,
       '--output-dill',
