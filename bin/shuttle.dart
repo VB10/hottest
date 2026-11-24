@@ -1782,6 +1782,12 @@ class _PackageKernels {
     }
   }
 
+  /// Marks that the program, though its sources list [libraries] of [name],
+  /// does not reach them, so no kernel of them can be split off.
+  File _unreachedMarker(String name, Set<String> libraries) {
+    return File('${_directory.path}/$name-${_keys[name]}-${stableHash(libraries.toList()..sort())}.unreached');
+  }
+
   /// Caches the kernels of the packages in [sources] that no cached kernel
   /// covers, from a compile of the whole program split by package.
   ///
@@ -1805,7 +1811,9 @@ class _PackageKernels {
     }
     final missing = {
       for (final MapEntry(key: name, value: libraries) in used.entries)
-        if (!_variantsOf(name).any((kernel) => _librariesOf(kernel).containsAll(libraries))) name,
+        if (!_variantsOf(name).any((kernel) => _librariesOf(kernel).containsAll(libraries)) &&
+            !_unreachedMarker(name, libraries).existsSync())
+          name,
     };
     if (missing.isEmpty) {
       return;
@@ -1839,6 +1847,10 @@ class _PackageKernels {
       for (final name in missing) {
         final kernel = File('${temporary.path}/program.dill-$name.dilp');
         if (!kernel.existsSync()) {
+          // The incremental compile keeps the libraries of every kernel it
+          // started from, also those of a package the program no longer
+          // reaches. Without the marker every compile would repeat this one.
+          _unreachedMarker(name, used[name]!).createSync();
           continue;
         }
         final libraries = used[name]!.toList()..sort();
