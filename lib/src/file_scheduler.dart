@@ -26,7 +26,7 @@ class FileScheduler {
     Map<String, List<int>> testsByFile, {
     required this._expectedMs,
     this._ordered = const {},
-    this._workers = 1,
+    this.workers = 1,
     Map<String, int> setUpMs = const {},
   }) : setUpMs = {...setUpMs},
        _remaining = {
@@ -39,7 +39,10 @@ class FileScheduler {
   final List<String> _unclaimed;
   final int? Function(int index) _expectedMs;
   final Set<String> _ordered;
-  final int _workers;
+
+  /// How many workers share the tests, more when another pool hands its
+  /// slots over.
+  int workers;
   int _left;
 
   /// The file each worker claimed.
@@ -231,14 +234,17 @@ class FileScheduler {
   }
 
   /// The time left of all tests, known so far, split evenly on the workers.
-  int _evenShareMs() {
+  int _evenShareMs() => remainingMs ~/ workers;
+
+  /// The time the tests no worker took yet take, as far as known.
+  int get remainingMs {
     var sum = 0;
     for (final MapEntry(key: file, value: tests) in _remaining.entries) {
       for (final index in tests) {
         sum += _estimateMs(file, index) ?? 0;
       }
     }
-    return sum ~/ _workers;
+    return sum;
   }
 
   /// How long a test of [file] takes, null when nothing says so yet.

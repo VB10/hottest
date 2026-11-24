@@ -1701,6 +1701,32 @@ class _History {
   }
 }
 
+/// Worker slots a pool of one binding is done with, for the pools of other
+/// bindings that still have tests.
+class _FreeSlots {
+  int _free = 0;
+  final List<void Function()> _listeners = [];
+
+  void addListener(void Function() listener) => _listeners.add(listener);
+
+  void removeListener(void Function() listener) => _listeners.remove(listener);
+
+  void release() {
+    _free++;
+    for (final listener in List.of(_listeners)) {
+      listener();
+    }
+  }
+
+  bool take() {
+    if (_free == 0) {
+      return false;
+    }
+    _free--;
+    return true;
+  }
+}
+
 /// One [_WorkerPool] per test binding, as tests of different bindings can't
 /// share an isolate and Flutter only runs a binding on the root isolate.
 ///
@@ -1713,6 +1739,7 @@ class _Pools {
   final _Options _options;
   final _History _history = _History();
   final List<_WorkerPool> _pools = [];
+  final _FreeSlots _freeSlots = _FreeSlots();
 
   /// The tests of all pools, in declaration order per pool.
   List<_Declaration> get declarations => [for (final pool in _pools) ...pool.declarations];
@@ -1739,6 +1766,7 @@ class _Pools {
         _dill,
         _options,
         _history,
+        _freeSlots,
         files: files,
         firstId: nextId,
         findsBindings: _sdk.isFlutter && files == null,
@@ -1757,9 +1785,24 @@ class _Pools {
       }
       files = otherBinding.toSet();
     }
-    final total = max(1, declarations.length);
+    // By the time the tests took last time, as tests of one binding can take
+    // far longer than those of another. Tests without a time count as the
+    // average one.
+    final known = [for (final declaration in declarations) ?_history.timings[declaration.name]];
+    final averageMs = known.isEmpty ? 1 : max(1, known.fold(0, (sum, ms) => sum + ms) ~/ known.length);
+    int weight(_WorkerPool pool) {
+      var sum = 0;
+      for (final declaration in pool.declarations) {
+        sum += _history.timings[declaration.name] ?? averageMs;
+      }
+      return sum;
+    }
+
+    final total = max(1, _pools.fold(0, (sum, pool) => sum + weight(pool)));
     await Future.wait([
-      for (final pool in _pools) pool.grow(max(1, (_options.workers * pool.declarations.length / total).round())),
+      // Rounded up: a pool with a share of 1.4 workers on 1 takes 40% longer
+      // than its share, the free slots of the others come too late for it.
+      for (final pool in _pools) pool.grow(max(1, (_options.workers * weight(pool) / total).ceil())),
     ]);
     if (_pools.length > 1) {
       stdout.writeln(
@@ -1841,7 +1884,8 @@ class _WorkerPool {
     this._sdk,
     this._dill,
     this._options,
-    this._history, {
+    this._history,
+    this._freeSlots, {
     required this.files,
     required int firstId,
     this.findsBindings = false,
@@ -1852,6 +1896,10 @@ class _WorkerPool {
   /// before it declares the files, so the files that want another binding
   /// fail to install theirs and go to another pool.
   final bool findsBindings;
+
+  /// Slots other pools no longer need, which this one takes while it has
+  /// tests left.
+  final _FreeSlots _freeSlots;
 
   /// Identifies the pool, its workers count up from it.
   final int _firstId;
@@ -2054,6 +2102,7 @@ class _WorkerPool {
     }
     final drives = <Future<void>>[];
     late Future<void> Function(int slot) drive;
+    late Future<void> Function(int slot) driveSlot;
     // Each worker starts one more worker on its first and second test, so
     // the workers grow 1, 3, 7, 15 while tests are left, and a small suite
     // never boots workers it has no tests for.
@@ -2072,7 +2121,27 @@ class _WorkerPool {
       );
     }
 
+    // A slot another pool gave up, while tests are left to share.
+    void takeFreeSlot() {
+      // A new worker starts and warms up for a second or two, worth it
+      // only for a few seconds of tests.
+      bool worthAnotherWorker() => scheduler.remainingMs ~/ (slots + 1) > 3000;
+      while (!scheduler.isDrained && spawned >= slots && worthAnotherWorker() && _freeSlots.take()) {
+        slots++;
+        scheduler.workers = slots;
+        rampUp();
+      }
+    }
+
+    _freeSlots.addListener(takeFreeSlot);
     drive = (int slot) async {
+      try {
+        await driveSlot(slot);
+      } finally {
+        _freeSlots.release();
+      }
+    };
+    driveSlot = (int slot) async {
       final starting = _workers[slot];
       if (!starting.isReady) {
         try {
@@ -2145,10 +2214,17 @@ class _WorkerPool {
     };
 
     drives.addAll([for (var slot = 0; slot < _workers.length; slot++) drive(slot)]);
+    // Known times tell how many workers the tests keep busy, those start
+    // right away instead of one test at a time.
+    final busy = min(slots, scheduler.remainingMs ~/ 1500);
+    while (spawned < busy) {
+      rampUp();
+    }
     // Ramping up adds drives while they run.
     for (var i = 0; i < drives.length; i++) {
       await drives[i];
     }
+    _freeSlots.removeListener(takeFreeSlot);
     if (_options.watch) {
       // Reloads and reruns go to every worker.
       await Future.wait(_workers.map((w) => w.ready));
