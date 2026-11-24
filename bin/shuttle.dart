@@ -1726,7 +1726,7 @@ class _Pools {
         _history,
         files: files,
         firstId: nextId,
-        findsBindings: _sdk.isFlutter && _pools.isEmpty,
+        findsBindings: _sdk.isFlutter && files == null,
       );
       nextId += 1000;
       final otherBinding = await pool.start();
