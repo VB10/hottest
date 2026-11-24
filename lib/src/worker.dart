@@ -1,6 +1,7 @@
 // ignore_for_file: implementation_imports
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi';
 import 'dart:io';
 
 import 'package:boolean_selector/boolean_selector.dart';
@@ -56,6 +57,9 @@ Future<void> runWorker(
 /// Tests for other platforms, like `@TestOn('browser')`, are left out like
 /// `flutter test` does.
 final _platform = SuitePlatform(Runtime.vm, os: OperatingSystem.findByIoName(Platform.operatingSystem));
+
+/// `SHUTTLE_PROFILE` keeps the output of passing tests too.
+final bool _profiling = Platform.environment.containsKey('SHUTTLE_PROFILE');
 
 /// Errors of the test that runs right now.
 List<String>? _currentErrors;
@@ -326,6 +330,7 @@ Future<void> _runWorker(
       continue;
     }
     final output = StringBuffer();
+    final cpuStart = _threadCpuMicros();
     final stopwatch = Stopwatch()..start();
     final errors = _currentErrors = <String>[];
     final setUpAllWatch = Stopwatch();
@@ -354,9 +359,12 @@ Future<void> _runWorker(
     send('RESULT', {
       'index': index,
       'ms': stopwatch.elapsedMilliseconds,
+      if (cpuStart != null) 'cpuMs': (_threadCpuMicros()! - cpuStart) ~/ 1000,
+      if (_profiling) 'processCpuMs': _processCpuMicros() ~/ 1000,
+      if (_profiling) 'at': DateTime.now().millisecondsSinceEpoch,
       'setUpAllMs': setUpAllWatch.elapsedMilliseconds,
       'errors': errors,
-      if (errors.isNotEmpty) 'output': output.toString(),
+      if (errors.isNotEmpty || _profiling) 'output': output.toString(),
     });
   }
 
@@ -383,4 +391,44 @@ Map<String, Object?> _describe(Test test, String name) {
       'column': declaration.column,
     },
   };
+}
+
+/// Scratch memory for `clock_gettime` and `getrusage`, which write a few
+/// 64 bit words.
+final Pointer<Int64> _cpuTimeBuffer = DynamicLibrary.process()
+    .lookupFunction<Pointer<Void> Function(IntPtr), Pointer<Void> Function(int)>('malloc')(256)
+    .cast();
+
+/// `clock_gettime`, on the systems where it has a clock for the CPU time of
+/// a thread.
+final int Function(int clock, Pointer<Int64> time)? _clockGettime = () {
+  if (!Platform.isMacOS && !Platform.isLinux) {
+    return null;
+  }
+  return DynamicLibrary.process()
+      .lookupFunction<Int32 Function(Int32, Pointer<Int64>), int Function(int, Pointer<Int64>)>('clock_gettime');
+}();
+
+final int Function(int who, Pointer<Int64> usage) _getrusage = DynamicLibrary.process()
+    .lookupFunction<Int32 Function(Int32, Pointer<Int64>), int Function(int, Pointer<Int64>)>('getrusage');
+
+/// CPU time of the isolate's thread, which runs the tests, so a test that
+/// waits in real time shows less of it than its wall time.
+int? _threadCpuMicros() {
+  final clockGettime = _clockGettime;
+  if (clockGettime == null) {
+    return null;
+  }
+  // CLOCK_THREAD_CPUTIME_ID, a timespec of seconds and nanoseconds.
+  clockGettime(Platform.isMacOS ? 16 : 3, _cpuTimeBuffer);
+  return _cpuTimeBuffer[0] * 1000000 + _cpuTimeBuffer[1] ~/ 1000;
+}
+
+/// CPU time of the whole process so far, all threads, for `SHUTTLE_PROFILE`.
+int _processCpuMicros() {
+  // RUSAGE_SELF. User and system time come first, as timevals of 64 bit
+  // seconds and microseconds that take 32 bits on macOS.
+  _getrusage(0, _cpuTimeBuffer);
+  final buffer = _cpuTimeBuffer;
+  return buffer[0] * 1000000 + (buffer[1] & 0xFFFFFFFF) + buffer[2] * 1000000 + (buffer[3] & 0xFFFFFFFF);
 }

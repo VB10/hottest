@@ -40,6 +40,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:shuttle/src/coverage.dart';
+import 'package:shuttle/src/cpu_profile.dart';
 import 'package:shuttle/src/dart_version.dart';
 import 'package:shuttle/src/file_scheduler.dart';
 import 'package:shuttle/src/progress.dart';
@@ -67,6 +68,9 @@ final String _packageConfigPath = _findUp('.dart_tool/package_config.json');
 
 /// The sources of shuttle, which a snapshot or native executable runs apart
 /// from, so its launcher says where they are.
+/// Where workers write their CPU samples, see [CpuProfiler].
+final String? _profileDir = Platform.environment['SHUTTLE_PROFILE'];
+
 final String shuttleRoot = Platform.environment['SHUTTLE_ROOT'] ?? File.fromUri(Platform.script).parent.parent.path;
 
 /// The lockfile, here or at the root of a pub workspace.
@@ -307,6 +311,25 @@ Future<int> _runOnce(_Options options) async {
   await pool.exit();
   kernelCache.storeTimings();
 
+  final profileDir = _profileDir;
+  if (profileDir != null) {
+    File('$profileDir/tests.json')
+      ..parent.createSync(recursive: true)
+      ..writeAsStringSync(
+        jsonEncode([
+          for (final MapEntry(key: index, value: result) in results.entries)
+            {
+              'name': names[index],
+              'ms': result.ms,
+              'cpuMs': result.cpuMs,
+              'processCpuMs': result.processCpuMs,
+              'worker': result.worker,
+              'at': result.at,
+              'output': result.output,
+            },
+        ]),
+      );
+  }
   _report(names, results);
   _reportBroken(broken);
   _writeFileReports(options, await pool.locatedDeclarations, results, broken);
@@ -332,6 +355,10 @@ Future<int> _runOnce(_Options options) async {
       stdout.writeln('  ${e.key.padRight(18)} ${e.value}ms');
     }
     stdout.writeln('  ${'sum of test time'.padRight(18)} ${testMs}ms');
+    final cpuMs = results.values.fold<int>(0, (sum, r) => sum + (r.cpuMs ?? 0));
+    if (cpuMs > 0) {
+      stdout.writeln('  ${'sum of test cpu'.padRight(18)} ${cpuMs}ms');
+    }
     stdout.writeln('  ${'total'.padRight(18)} ${total.elapsedMilliseconds}ms');
   }
   if (flaky > 0 && !options.isolateFiles) {
@@ -1733,9 +1760,23 @@ class _Result {
     this.skipped = false,
     this.setUpAllMs = 0,
     this.reliesOnEarlierTests = false,
+    this.cpuMs,
+    this.processCpuMs,
+    this.worker,
+    this.at,
   });
 
+  /// For `SHUTTLE_PROFILE`: when the test ended, in milliseconds since epoch.
+  final int? at;
+
   final int ms;
+
+  /// For `SHUTTLE_PROFILE`: CPU of the worker process so far, and which one.
+  final int? processCpuMs;
+  final int? worker;
+
+  /// CPU time of the thread that ran the test, null where it can't be read.
+  final int? cpuMs;
 
   /// The part of [ms] its file's setUpAll took, when this test ran first.
   final int setUpAllMs;
@@ -2744,6 +2785,7 @@ class _Worker {
         '--non-interactive',
         '--use-test-fonts',
         '--disable-asset-fonts',
+        if (_profileDir != null) '--enable-dart-profiling',
         if (options.dartFlags != null) '--dart-flags=${options.dartFlags}',
         '--packages=$_packageConfigPath',
         '--flutter-assets-dir=$_testAssets',
@@ -2773,6 +2815,7 @@ class _Worker {
   final _log = StringBuffer();
   final _vmServiceUri = Completer<Uri>();
   vm.VmService? _service;
+  Future<CpuProfiler>? _profiler;
   bool _exited = false;
 
   Future<_Declared> get ready => _ready.future;
@@ -2826,6 +2869,9 @@ class _Worker {
         } else if (!_ready.isCompleted) {
           _isReady = true;
           _ready.complete(declared);
+          if (_profileDir != null) {
+            _profiler = _connect().then((service) async => CpuProfiler.start(service, await _isolateId()));
+          }
         }
       case 'RESULT':
         final map = payload as Map;
@@ -2839,6 +2885,10 @@ class _Worker {
             map['output'] as String?,
             skipped: map['skipped'] == true,
             setUpAllMs: map['setUpAllMs'] as int? ?? 0,
+            cpuMs: map['cpuMs'] as int?,
+            processCpuMs: map['processCpuMs'] as int?,
+            worker: id,
+            at: map['at'] as int?,
           ),
         );
       case 'BYE':
@@ -2918,6 +2968,7 @@ class _Worker {
     if (_exited) {
       return;
     }
+    await (await _profiler)?.stop('$_profileDir/worker_$id.json');
     _process.stdin.writeln('EXIT');
     await _bye.future.timeout(const Duration(seconds: 10), onTimeout: kill);
     await _service?.dispose();
