@@ -46,6 +46,7 @@ dart path/to/shuttle/bin/shuttle.dart --exclude=test/a_test.dart       # leave o
 dart path/to/shuttle/bin/shuttle.dart test/widgets test/a_test.dart     # only these files and directories
 dart path/to/shuttle/bin/shuttle.dart --isolate-files                  # a fresh worker per file
 dart path/to/shuttle/bin/shuttle.dart --flutter-command="puro flutter" # another SDK
+dart path/to/shuttle/bin/shuttle.dart --dart-define=FLAVOR=dev         # like flutter test
 ```
 
 It finds the project's packages in `.dart_tool/package_config.json` here or in a parent folder, so packages of a pub workspace work too.
@@ -98,7 +99,25 @@ dart path/to/shuttle/bin/shuttle.dart \
 
 A worker runs one test binding, and Flutter runs a binding only on the root isolate.
 When a test file installs another binding than the files before it, for example `testWidgets` next to a custom binding, the worker leaves the file out.
-Those files get their own workers, and the workers are split between the bindings by their number of tests.
+Those files get their own workers, and the workers are split between the bindings by the time their tests took last time.
+A binding that runs out of tests hands its workers to the others.
+
+### Kernel cache
+
+After each compile the kernel goes to `~/.cache/shuttle/kernel`, one per SDK, compile options and `pubspec.lock`, with the timings of the run.
+A build directory without a kernel, like a fresh CI checkout, starts from it, and only the files whose content changed compile.
+That is usually only the project.
+The SDK and the packages compile once per lockfile.
+Cache the directory on CI like the pub cache, keyed by the lockfile, for example with `actions/cache` on `~/.cache/shuttle`.
+The four newest kernels stay, a few hundred megabytes each.
+
+## Where the time goes
+
+Without a terminal, shuttle prints its phases and the summed wall and CPU time of the tests.
+A test with much less CPU than wall time waits in real time, for `Future.delayed`, `runAsync` or real I/O, and fake time would end it at once.
+
+`SHUTTLE_PROFILE=<dir>` writes `tests.json` with every test's time, CPU time, worker and output, and a CPU profile per worker.
+The profile holds the last samples of each worker, by function, as `self` and `inclusive` counts.
 
 ## Tests that depend on other tests
 
