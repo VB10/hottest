@@ -22,16 +22,7 @@
 //   the selected tests.
 // - Bundles the assets into build/unit_test_assets when they changed.
 //
-// Run from the root of the Flutter project:
-//   dart path/to/shuttle/bin/shuttle.dart [--workers=N] [--no-asserts]
-//          [--dart-flags=...] [--name=substring] [--force-compile] [--watch]
-//          [--exclude=test/a_test.dart,test/b_test.dart] [test/paths...]
-//          [--fresh-worker-per-test] [--check-static-state] [--verbose]
-//          [--total-shards=N --shard-index=I] [--test-randomize-ordering-seed=random|N]
-//          [--file-reporter=json:path] [--file-reporter=junit:path]
-//          [--coverage] [--coverage-path=coverage/lcov.info] [--isolate-files]
-//          [--flutter-sdk=<folder> | --flutter-binary=<path> | --flutter-command=<"puro flutter">
-//           | --dart-sdk=<folder> | --dart-binary=<path> | --dart-command=<"puro dart">]
+// Run from the root of the project, `shuttle --help` lists the options.
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
@@ -105,7 +96,52 @@ String _findUp(String path) {
   }
 }
 
+const _usage = '''
+Runs the tests of a Flutter or Dart project in warm workers.
+
+Usage: shuttle [options] [test/paths...]
+
+Run it in the project, after pub get. Without paths it runs test/.
+
+Select tests
+  --name=<text>                 Only tests whose name contains the text.
+  --exclude=<file>[,<file>]     Leave out these test files.
+  --total-shards=<n>            Split the tests into n shards,
+  --shard-index=<i>             and run shard i, from 0.
+  --test-randomize-ordering-seed=<n|random>
+                                Shuffle the tests with this seed.
+
+Run
+  --watch                       Keep running: hot reload saved files and rerun.
+  --workers=<n>                 Workers to start, by default 3 per 4 cores.
+  --isolate-files               A fresh worker per file, like flutter test.
+  --fresh-worker-per-test       A fresh worker per test.
+  --check-static-state          Report static state that tests leave behind.
+  --dart-define=<KEY=value>     Like flutter test, repeatable.
+  --no-asserts                  Compile and run without asserts.
+  --dart-flags=<flags>          Flags for the Dart VM of the workers.
+  --force-compile               Compile even when no source changed.
+
+Report
+  --verbose                     Print where the time went.
+  --coverage                    Write coverage/lcov.info.
+  --coverage-path=<path>        Write the coverage there instead.
+  --file-reporter=<json|junit>:<path>
+                                Also write the results to a file, repeatable.
+
+SDK, by default the one pub get ran with
+  --flutter-sdk=<folder>        --dart-sdk=<folder>
+  --flutter-binary=<path>       --dart-binary=<path>
+  --flutter-command=<command>   --dart-command=<command>, like "puro flutter"
+
+  -h, --help                    Print this.
+''';
+
 Future<void> main(List<String> args) async {
+  if (args.contains('-h') || args.contains('--help')) {
+    stdout.write(_usage);
+    return;
+  }
   try {
     final options = _Options.parse(args);
     final relaunched = await _relaunchOnNewerDart(_Sdk.locate(options.sdk), args);

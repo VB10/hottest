@@ -49,6 +49,7 @@ dart path/to/shuttle/bin/shuttle.dart --flutter-command="puro flutter" # another
 dart path/to/shuttle/bin/shuttle.dart --dart-define=FLAVOR=dev         # like flutter test
 ```
 
+`shuttle --help` lists all options.
 It finds the project's packages in `.dart_tool/package_config.json` here or in a parent folder, so packages of a pub workspace work too.
 
 Flutter tests run with the Flutter SDK that pub get ran with, Dart tests with the Dart SDK that runs shuttle.
