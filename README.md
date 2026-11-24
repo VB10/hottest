@@ -118,7 +118,9 @@ The four newest kernels stay, a few hundred megabytes each.
 A changed `pubspec.lock` has no kernel yet, and the compiler drops a kernel as a whole when one of its packages moved to another version.
 That compile, and the first one of another project, starts from the package kernels in `~/.cache/shuttle/packages` instead: one kernel per hosted or SDK package, valid as long as the package, everything it depends on, the SDK and the compile options are the same.
 The compile then reads them and compiles only the project and its path dependencies, about 2 to 4 seconds instead of 10 to 15.
-When a package has no kernel yet, a compile of the whole program split by package runs at a low priority next to the tests and caches the missing ones.
+When a package has no kernel yet, a compile of the whole program split by package caches the missing ones.
+It runs in a process of its own once shuttle exited, so nobody waits for it, and it logs to `build/shuttle/cache_packages.log`.
+On CI, where `CI` is set, shuttle waits for it instead, since the cache is saved right after the tests.
 They take up to 4 GB, the least recently used go first.
 
 ## Where the time goes

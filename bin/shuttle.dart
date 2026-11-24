@@ -145,6 +145,12 @@ Future<void> main(List<String> args) async {
   }
   try {
     final options = _Options.parse(args);
+    final fillAfter = args.where((it) => it.startsWith('$_fillAfterFlag=')).firstOrNull;
+    if (fillAfter != null) {
+      await _fillPackageKernelsAfter(int.parse(fillAfter.substring(_fillAfterFlag.length + 1)), options);
+      return;
+    }
+    _args = args;
     final relaunched = await _relaunchOnNewerDart(_Sdk.locate(options.sdk), args);
     if (relaunched != null) {
       exit(relaunched);
@@ -158,6 +164,53 @@ Future<void> main(List<String> args) async {
     stderr.writeln(error.message);
     exit(64);
   }
+}
+
+/// The arguments shuttle runs with, to start it again for the package
+/// kernels.
+List<String> _args = const [];
+
+/// Makes shuttle fill the package kernels once the process with that id
+/// exited, see [_fillPackageKernelsInBackground].
+const _fillAfterFlag = '--fill-package-kernels-after';
+
+/// Caches the package kernels of this compile in a process of its own, that
+/// waits for this one to exit. A new checkout of a project compiles them
+/// again for 7s, which nobody should have to wait for after their tests, and
+/// which would slow the tests down when it ran beside them.
+Future<void> _fillPackageKernelsInBackground() async {
+  final executable = Platform.resolvedExecutable;
+  final script = Platform.script.toFilePath();
+  // A native executable is its own script, the VM needs the snapshot.
+  final arguments = [
+    if (script != executable) ...[...Platform.executableArguments, script],
+    ..._args,
+    '$_fillAfterFlag=$pid',
+  ];
+  // A detached process keeps the stdout of this one, so `shuttle | tee`
+  // would wait for it. Its own goes to a log instead.
+  final log = File('$_outDir/cache_packages.log').absolute.path;
+  await Process.start(
+    '/bin/sh',
+    ['-c', 'exec "\$@" </dev/null >"$log" 2>&1', 'sh', executable, ...arguments],
+    mode: ProcessStartMode.detached,
+    environment: {'SHUTTLE_RELAUNCHED': 'true'},
+  );
+}
+
+Future<void> _fillPackageKernelsAfter(int parent, _Options options) async {
+  while (Process.runSync('kill', ['-0', '$parent']).exitCode == 0) {
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+  }
+  final sdk = _Sdk.locate(options.sdk);
+  final sources = File('$_outDir/entry${options.dillSuffix}.dill.sources');
+  if (!sources.existsSync()) {
+    return;
+  }
+  await _PackageKernels.load(
+    sdk,
+    options,
+  )?.fill(sdk, options, entry: File('$_outDir/entry.dart'), sources: sources.readAsLinesSync());
 }
 
 /// Runs shuttle again on the project's Dart when it is newer than the one
@@ -329,7 +382,15 @@ Future<int> _runOnce(_Options options) async {
     sourcesFile.writeAsStringSync(compiler.sourcePaths.join('\n'));
     fingerprintFile.writeAsStringSync(_fingerprint(sourcesFile)!);
     kernelCache.store(dill);
-    cachingPackages = packageKernels?.fill(sdk, options, entry: compiled.entry, sources: compiler.sourcePaths);
+    if (packageKernels != null && packageKernels.lacksKernels(compiler.sourcePaths)) {
+      // CI saves its cache right after the tests, a detached process might
+      // not be done by then.
+      if (Platform.environment.containsKey('CI') || Platform.isWindows) {
+        cachingPackages = packageKernels.fill(sdk, options, entry: compiled.entry, sources: compiler.sourcePaths);
+      } else {
+        await _fillPackageKernelsInBackground();
+      }
+    }
   }
   phases[compileLabel] = phase.elapsedMilliseconds;
 
@@ -1798,7 +1859,11 @@ class _PackageKernels {
   ///
   /// Runs at a low priority while the tests run, it repeats the compile that
   /// just ran, which only pays off for the next checkout.
-  Future<void> fill(_Sdk sdk, _Options options, {required File entry, required Iterable<String> sources}) async {
+  /// Whether [fill] would cache a kernel for [sources].
+  bool lacksKernels(Iterable<String> sources) => _missing(_used(sources)).isNotEmpty;
+
+  /// The libraries of each cacheable package in [sources].
+  Map<String, Set<String>> _used(Iterable<String> sources) {
     final used = <String, Set<String>>{};
     for (final uri in sources.map(_config.importUri)) {
       if (uri.isScheme('package')) {
@@ -1809,12 +1874,22 @@ class _PackageKernels {
         }
       }
     }
-    final missing = {
+    return used;
+  }
+
+  /// The packages of [used] that no cached kernel covers.
+  Set<String> _missing(Map<String, Set<String>> used) {
+    return {
       for (final MapEntry(key: name, value: libraries) in used.entries)
         if (!_variantsOf(name).any((kernel) => _librariesOf(kernel).containsAll(libraries)) &&
             !_unreachedMarker(name, libraries).existsSync())
           name,
     };
+  }
+
+  Future<void> fill(_Sdk sdk, _Options options, {required File entry, required Iterable<String> sources}) async {
+    final used = _used(sources);
+    final missing = _missing(used);
     if (missing.isEmpty) {
       return;
     }
