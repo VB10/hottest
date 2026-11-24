@@ -34,6 +34,7 @@ import 'package:shuttle/src/coverage.dart';
 import 'package:shuttle/src/cpu_profile.dart';
 import 'package:shuttle/src/dart_version.dart';
 import 'package:shuttle/src/file_scheduler.dart';
+import 'package:shuttle/src/flutter_reset.dart';
 import 'package:shuttle/src/package_kernels.dart';
 import 'package:shuttle/src/progress.dart';
 import 'package:shuttle/src/retained_initializers.dart';
@@ -1260,7 +1261,8 @@ Future<File> _writeEntry(List<String> testFiles, {required _Sdk sdk}) async {
   if (flutter) {
     buffer
       ..writeln("import 'dart:io' show Directory, Platform;")
-      ..writeln("import 'package:flutter_test/flutter_test.dart';");
+      ..writeln("import 'package:flutter_test/flutter_test.dart';")
+      ..write(flutterResetImports);
   }
   for (final MapEntry(key: config, value: alias) in configAliases.entries) {
     buffer.writeln("import '../../$config' as $alias;");
@@ -1272,7 +1274,9 @@ Future<File> _writeEntry(List<String> testFiles, {required _Sdk sdk}) async {
   // comparator relative to the file, then the config, which may replace
   // the comparator, around the file's tests.
   if (flutter) {
-    buffer.writeln('final _projectDirectory = Directory.current.uri;');
+    buffer
+      ..writeln('final _projectDirectory = Directory.current.uri;')
+      ..write(flutterResetSource);
   }
   buffer.writeln('Future<void> _main() async {');
   for (var i = 0; i < testFiles.length; i++) {
@@ -1284,6 +1288,12 @@ Future<File> _writeEntry(List<String> testFiles, {required _Sdk sdk}) async {
     // applies to this file, as in its own isolate.
     buffer.writeln("  await declareFile('$name', () async {");
     if (flutter) {
+      // First in the file, so they run before its own setUpAll and setUp,
+      // and after its own tearDown.
+      buffer
+        ..writeln('    setUpAll(_resetFlutterState);')
+        ..writeln("    setUp(() => _enterFile('$name'));")
+        ..writeln("    tearDown(() => _leaveFile('$name'));");
       // Relative, so the entry is the same in every checkout.
       buffer.writeln("    goldenFileComparator = LocalFileComparator(_projectDirectory.resolve('${Uri.file(file)}'));");
     }

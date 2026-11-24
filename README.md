@@ -146,6 +146,22 @@ A test that fails in a shared worker and passes in a fresh one gets a report lik
   Values compare by shape, because object identities differ between processes: primitives by value, collections by length, objects by type.
 - The variables come from reading the test file: variables in `main()` or a `group()` that `setUpAll` or a test assigns, or a test changes, without a reset in `setUp`, `tearDown` or `addTearDown`.
 
+### Flutter's settings
+
+Before the first test of a file, a worker puts back what tests set and `flutter_test` leaves in place.
+The file then starts like in a process of its own, as it does in `flutter test`:
+
+- the size, pixel ratio, padding and insets of views and displays
+- locale, text scale, brightness and every other test value of the platform dispatcher
+- a surface size set with `setSurfaceSize`
+- the image cache
+- `debugDefaultTargetPlatformOverride` and `timeDilation`, which a plain `test()` can leave set
+
+Nothing is reset between the tests of one file, so a size set in `setUpAll` stays for the file.
+A worker that comes back to a file after tests of another one resets again, unless the file had changed a setting itself.
+
+Out of reach: mock handlers of platform channels, which Flutter cannot list or clear, and the state of plugins and of the app's own singletons.
+
 `--check-static-state` audits the whole suite instead: every static field the tests changed in any worker, and the shared variables of every test file.
 Fields the harness resets for every test on purpose go in `test/static_state_ignore.txt`, one prefix of the qualified name per line.
 
