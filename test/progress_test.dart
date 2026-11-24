@@ -1,4 +1,5 @@
 import 'package:shuttle/src/progress.dart';
+import 'package:shuttle/src/shared_test_variables.dart';
 import 'package:shuttle/src/test_report.dart';
 import 'package:test/test.dart';
 
@@ -103,5 +104,32 @@ void main() {
     expect(formatDuration(const Duration(milliseconds: 850)), '850ms');
     expect(formatDuration(const Duration(milliseconds: 12300)), '12.3s');
     expect(formatDuration(const Duration(seconds: 125)), '2m05s');
+  });
+
+  test('the shared set up warning lines up the files and counts the hidden ones', () {
+    final warning = sharedSetUpWarning(
+      [
+        const SharedSetUp(path: 'test/api_test.dart', line: 12, description: 'setUpAll'),
+        const SharedSetUp(
+          path: 'test/a_test.dart',
+          line: 8,
+          description: 'cart is created once and changed by the tests',
+        ),
+      ],
+      more: 3,
+      color: false,
+    );
+    expect(warning.split('\n'), [
+      '⚠ 5 files could not run in parallel',
+      '  Their tests share what is set up once, so each file ran in one worker',
+      '  while other workers had nothing to do.',
+      '',
+      '  test/api_test.dart:12  setUpAll',
+      '  test/a_test.dart:8     cart is created once and changed by the tests',
+      '  and 3 more, --verbose lists them',
+      '',
+      '  ✓ Fine for a resource the tests share on purpose, like a database.',
+      '  → Otherwise set up in each test, and the file runs in parallel again.',
+    ]);
   });
 }

@@ -154,10 +154,15 @@ Split over workers, every worker would set it up again: a second database on the
 When that made the run longer, because a worker had nothing to do while such a file still had tests, the run says so:
 
 ```text
-↪ 2 files run in one worker each, while other workers had nothing to do.
-  Their tests share what is set up once:
-  test/api_test.dart:12 setUpAll
-  test/cart_test.dart:8 cart is created once and changed by the tests
+⚠ 2 files could not run in parallel
+  Their tests share what is set up once, so each file ran in one worker
+  while other workers had nothing to do.
+
+  test/api_test.dart:12  setUpAll
+  test/cart_test.dart:8  cart is created once and changed by the tests
+
+  ✓ Fine for a resource the tests share on purpose, like a database.
+  → Otherwise set up in each test, and the file runs in parallel again.
 ```
 
 That is right for a resource the tests share on purpose.

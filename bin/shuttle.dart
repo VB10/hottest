@@ -802,17 +802,9 @@ SharedSetUp? _sharedSetUpOf(String path) {
 
 /// Says which files run in one worker because of [sharedSetUps].
 void _reportSharedSetUps(List<SharedSetUp> sharedSetUps, {required bool verbose}) {
-  final files = sharedSetUps.length == 1 ? '1 file runs' : '${sharedSetUps.length} files run';
-  stdout.writeln('\n↪ $files in one worker each, while other workers had nothing to do.');
-  stdout.writeln('  Their tests share what is set up once:');
-  for (final setUp in sharedSetUps.take(verbose ? sharedSetUps.length : 5)) {
-    stdout.writeln('  $setUp');
-  }
-  if (!verbose && sharedSetUps.length > 5) {
-    stdout.writeln('  and ${sharedSetUps.length - 5} more, --verbose lists them.');
-  }
-  stdout.writeln('  Right for a resource the tests share on purpose, like a database.');
-  stdout.writeln('  Otherwise let each test set up what it needs, so the tests of the file run in parallel.');
+  final shown = sharedSetUps.take(verbose ? sharedSetUps.length : 5).toList();
+  final warning = sharedSetUpWarning(shown, more: sharedSetUps.length - shown.length, color: isInteractiveTerminal());
+  stdout.writeln('\n$warning');
 }
 
 List<SharedTestVariable> _sharedTestVariablesOf(String path) {
