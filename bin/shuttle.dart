@@ -36,6 +36,7 @@ import 'package:shuttle/src/dart_version.dart';
 import 'package:shuttle/src/file_scheduler.dart';
 import 'package:shuttle/src/flutter_reset.dart';
 import 'package:shuttle/src/package_kernels.dart';
+import 'package:shuttle/src/processors.dart';
 import 'package:shuttle/src/progress.dart';
 import 'package:shuttle/src/retained_initializers.dart';
 import 'package:shuttle/src/shared_test_variables.dart';
@@ -1010,7 +1011,7 @@ class _Options {
     // which add about 40% to the CPU of the test thread. One worker per core
     // leaves them fighting for the cores, and suites finished 8 to 12% sooner
     // with three workers per four cores.
-    final defaultWorkers = watch ? 4 : max(1, Platform.numberOfProcessors * 3 ~/ 4);
+    final defaultWorkers = watch ? 4 : max(1, availableProcessors() * 3 ~/ 4);
     final totalShards = int.parse(value('total-shards') ?? '1');
     final shardIndex = int.parse(value('shard-index') ?? '0');
     if (shardIndex < 0 || shardIndex >= totalShards) {
@@ -2596,7 +2597,7 @@ class _WorkerPool {
     for (final declaration in declarations) {
       testsPerFile.update(_split(declaration.name).$1, (count) => count + 1, ifAbsent: () => 1);
     }
-    final chunks = List.generate(min(testsPerFile.length, max(1, Platform.numberOfProcessors ~/ 2)), (_) => <String>{});
+    final chunks = List.generate(min(testsPerFile.length, max(1, availableProcessors() ~/ 2)), (_) => <String>{});
     final sizes = List.filled(chunks.length, 0);
     for (final MapEntry(key: file, value: count)
         in testsPerFile.entries.toList()..sort((a, b) => b.value.compareTo(a.value))) {
