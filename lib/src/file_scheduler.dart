@@ -33,7 +33,13 @@ class FileScheduler {
          for (final MapEntry(:key, :value) in testsByFile.entries) key: [...value],
        },
        _unclaimed = testsByFile.keys.toList(),
-       _left = testsByFile.values.fold(0, (sum, tests) => sum + tests.length);
+       _left = testsByFile.values.fold(0, (sum, tests) => sum + tests.length) {
+    for (final MapEntry(key: file, value: tests) in testsByFile.entries) {
+      for (final index in tests) {
+        _count(file, index, 1);
+      }
+    }
+  }
 
   final Map<String, List<int>> _remaining;
   final List<String> _unclaimed;
@@ -44,6 +50,22 @@ class FileScheduler {
   /// slots over.
   int workers;
   int _left;
+
+  /// Of the tests left of each file: what those with a known time take
+  /// together, and how many have none. Kept up to date, as a suite of
+  /// thousands of tiny tests asks for the time left once per test.
+  final Map<String, ({int ms, int unknown})> _leftOf = {};
+
+  /// Adds ([sign] 1) or removes (-1) a test of [file] from [_leftOf].
+  void _count(String file, int index, int sign) {
+    final left = _leftOf[file] ?? (ms: 0, unknown: 0);
+    final expected = _expectedMs(index);
+    if (expected == null) {
+      _leftOf[file] = (ms: left.ms, unknown: left.unknown + sign);
+      return;
+    }
+    _leftOf[file] = (ms: left.ms + sign * expected, unknown: left.unknown);
+  }
 
   /// The file each worker claimed.
   final Map<int, String> _owner = {};
@@ -162,6 +184,7 @@ class FileScheduler {
         continue;
       }
       _remaining[file]!.insert(0, index);
+      _count(file, index, 1);
       _firsts.remove(index);
       _sharedFirsts.remove(index);
       _left++;
@@ -196,6 +219,7 @@ class FileScheduler {
 
   int _take(int worker, String file, int index) {
     _left--;
+    _count(file, index, -1);
     _fileOf[index] = file;
     if ((_setUp[worker] ??= {}).add(file)) {
       _firsts.add(index);
@@ -228,7 +252,7 @@ class FileScheduler {
       if (setUpMs == null) {
         continue;
       }
-      final leftMs = _leftMs(file, tests);
+      final leftMs = _leftMs(file);
       if (leftMs == null) {
         continue;
       }
@@ -252,21 +276,23 @@ class FileScheduler {
   /// The time the tests no worker took yet take, as far as known.
   int get remainingMs {
     var sum = 0;
-    for (final MapEntry(key: file, value: tests) in _remaining.entries) {
-      for (final index in tests) {
-        sum += _estimateMs(file, index) ?? 0;
-      }
+    for (final MapEntry(key: file, value: left) in _leftOf.entries) {
+      sum += left.ms + left.unknown * (_usualMs(file) ?? 0);
     }
     return sum;
   }
 
   /// How long a test of [file] takes, null when nothing says so yet.
   int? _estimateMs(String file, int index) {
+    return _expectedMs(index) ?? _usualMs(file);
+  }
+
+  /// What a test of [file] without a time of its own takes, from the tests
+  /// of the file that ran, null before any did.
+  int? _usualMs(String file) {
     final ran = _ran[file];
     final first = _first[file];
-    return _expectedMs(index) ??
-        (ran != null ? ran.ms ~/ ran.count : null) ??
-        (first == null ? null : max(1, first.ms - first.setUpAllMs));
+    return (ran != null ? ran.ms ~/ ran.count : null) ?? (first == null ? null : max(1, first.ms - first.setUpAllMs));
   }
 
   /// What a worker spends on [file] before its first test there: its
@@ -291,17 +317,14 @@ class FileScheduler {
     return max(first.setUpAllMs, first.ms - alone);
   }
 
-  /// How long [tests] of [file] take, null when nothing says so yet.
-  int? _leftMs(String file, List<int> tests) {
-    var sum = 0;
-    for (final index in tests) {
-      final expected = _estimateMs(file, index);
-      if (expected == null) {
-        return null;
-      }
-      sum += expected;
+  /// How long the tests left of [file] take, null when nothing says so yet.
+  int? _leftMs(String file) {
+    final left = _leftOf[file]!;
+    if (left.unknown == 0) {
+      return left.ms;
     }
-    return sum;
+    final usual = _usualMs(file);
+    return usual == null ? null : left.ms + left.unknown * usual;
   }
 
   void _notify() {
