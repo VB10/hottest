@@ -1469,6 +1469,9 @@ class _FrontendServer {
         sdk.patchedSdk,
         '--target=flutter',
         sdk.trackingFlag,
+        // The widget inspector turns every presented error into JSON for an
+        // IDE, which nobody reads in a test run.
+        '-Dflutter.inspector.structuredErrors=false',
       ] else ...[
         '--sdk-root',
         '${sdk.dartSdk}/lib/_internal/',
