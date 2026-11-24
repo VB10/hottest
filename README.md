@@ -120,7 +120,8 @@ That compile, and the first one of another project, starts from the package kern
 The compile then reads them and compiles only the project and its path dependencies, about 2 to 4 seconds instead of 10 to 15.
 When a package has no kernel yet, a compile of the whole program split by package caches the missing ones.
 It runs in a process of its own once shuttle exited, so nobody waits for it, and it logs to `build/shuttle/cache_packages.log`.
-On CI, where `CI` is set, shuttle waits for it instead, since the cache is saved right after the tests.
+On CI, where `CI` is set, it runs next to the tests and shuttle waits for it, since the cache is saved right after the tests.
+It runs there only when the job restored kernels into `~/.cache/shuttle`, a job that keeps no cache would compile them for nothing.
 They take up to 4 GB, the least recently used go first.
 
 ## Where the time goes

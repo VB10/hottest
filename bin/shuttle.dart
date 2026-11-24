@@ -332,6 +332,9 @@ class _UsageException implements Exception {
 
 Future<int> _runOnce(_Options options) async {
   final total = Stopwatch()..start();
+  // Shuttle itself lives in the cache too, the kernels only after a run.
+  // Before this run stores its own, see where it fills the package kernels.
+  final isCachePersisted = ['kernel', 'packages'].any((it) => Directory('$_cacheRoot/$it').existsSync());
   final sdk = _Sdk.locate(options.sdk);
   final phases = <String, int>{};
 
@@ -384,9 +387,14 @@ Future<int> _runOnce(_Options options) async {
     fingerprintFile.writeAsStringSync(_fingerprint(sourcesFile)!);
     kernelCache.store(dill);
     if (packageKernels != null && packageKernels.lacksKernels(compiler.sourcePaths)) {
-      // CI saves its cache right after the tests, a detached process might
-      // not be done by then.
-      if (Platform.environment.containsKey('CI') || Platform.isWindows) {
+      if (Platform.environment.containsKey('CI')) {
+        // CI saves its cache right after the tests, a detached process might
+        // not be done by then. A job that keeps no cache would compile for
+        // nothing, the first one that does has a cache from this run.
+        if (isCachePersisted) {
+          cachingPackages = packageKernels.fill(sdk, options, entry: compiled.entry, sources: compiler.sourcePaths);
+        }
+      } else if (Platform.isWindows) {
         cachingPackages = packageKernels.fill(sdk, options, entry: compiled.entry, sources: compiler.sourcePaths);
       } else {
         await _fillPackageKernelsInBackground();
@@ -2015,6 +2023,12 @@ void _keepNewestKernels(Directory directory, int count) {
 }
 
 /// One kernel per SDK, compile options and lockfile.
+/// Where shuttle caches kernels across checkouts.
+String get _cacheRoot {
+  final home = Platform.environment['HOME'] ?? Directory.systemTemp.path;
+  return '${Platform.environment['XDG_CACHE_HOME'] ?? '$home/.cache'}/shuttle';
+}
+
 String _kernelCachePath(_Sdk sdk, _Options options) {
   final home = Platform.environment['HOME'] ?? Directory.systemTemp.path;
   final cache = Platform.environment['XDG_CACHE_HOME'] ?? '$home/.cache';
