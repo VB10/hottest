@@ -803,7 +803,8 @@ SharedSetUp? _sharedSetUpOf(String path) {
 /// Says which files run in one worker because of [sharedSetUps].
 void _reportSharedSetUps(List<SharedSetUp> sharedSetUps, {required bool verbose}) {
   final files = sharedSetUps.length == 1 ? '1 file runs' : '${sharedSetUps.length} files run';
-  stdout.writeln('\n↪ $files in one worker each, not in parallel: the tests share what is set up once.');
+  stdout.writeln('\n↪ $files in one worker each, while other workers had nothing to do.');
+  stdout.writeln('  Their tests share what is set up once:');
   for (final setUp in sharedSetUps.take(verbose ? sharedSetUps.length : 5)) {
     stdout.writeln('  $setUp');
   }
@@ -2619,9 +2620,6 @@ class _WorkerPool {
       for (final file in files)
         if (byFile[file]!.length > 1) ?_sharedSetUpOf('test/$file'),
     ];
-    if (sharedSetUps.isNotEmpty) {
-      reports.add(() => _reportSharedSetUps(sharedSetUps, verbose: _options.verbose));
-    }
     final scheduler = FileScheduler(
       {for (final file in files) file: byFile[file]!},
       expectedMs: expectedMs,
@@ -2629,6 +2627,17 @@ class _WorkerPool {
       workers: slots,
       setUpMs: _history.setUpMs,
     );
+    // Only where it cost time: a worker had nothing to do while the file
+    // still had tests.
+    reports.add(() {
+      final heldBack = [
+        for (final setUp in sharedSetUps)
+          if (scheduler.heldBack.contains(setUp.path.substring('test/'.length))) setUp,
+      ];
+      if (heldBack.isNotEmpty) {
+        _reportSharedSetUps(heldBack, verbose: _options.verbose);
+      }
+    });
     for (final MapEntry(key: file, value: entry) in _history.ordered.entries) {
       if (byFile.containsKey(file)) {
         reports.add(() => _reportOrdered(file, entry['test'] as String, entry['reliesOn'] as String?, isNew: false));

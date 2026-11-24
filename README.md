@@ -151,8 +151,11 @@ A test that fails in a shared worker and passes in a fresh one gets a report lik
 A file with a `setUpAll`, or with an object that `main()` creates and its tests change, runs in one worker, in order.
 Split over workers, every worker would set it up again: a second database on the same port, or a precompile in each.
 
+When that made the run longer, because a worker had nothing to do while such a file still had tests, the run says so:
+
 ```text
-↪ 2 files run in one worker each, not in parallel: the tests share what is set up once.
+↪ 2 files run in one worker each, while other workers had nothing to do.
+  Their tests share what is set up once:
   test/api_test.dart:12 setUpAll
   test/cart_test.dart:8 cart is created once and changed by the tests
 ```

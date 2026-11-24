@@ -72,6 +72,10 @@ class FileScheduler {
   /// The file of every test handed out.
   final Map<int, String> _fileOf = {};
 
+  /// The ordered files that still had tests to run when a worker ran out of
+  /// work: where keeping a file in one worker made the run longer.
+  final Set<String> heldBack = {};
+
   var _changed = Completer<void>();
   final _drained = Completer<void>();
 
@@ -207,10 +211,15 @@ class FileScheduler {
   }
 
   String? _fileToShare(int worker, {int minGainMs = 0}) {
+    final waiting = <String>[];
     String? best;
     var bestGain = minGainMs;
     for (final MapEntry(key: file, value: tests) in _remaining.entries) {
-      if (tests.length < 2 || _ordered.contains(file)) {
+      if (tests.length < 2) {
+        continue;
+      }
+      if (_ordered.contains(file)) {
+        waiting.add(file);
         continue;
       }
       final setUpMs = _setUpMsOf(file);
@@ -229,6 +238,10 @@ class FileScheduler {
         best = file;
         bestGain = gain;
       }
+    }
+    // The worker has nothing to do now, while those files have tests left.
+    if (best == null && minGainMs == 0) {
+      heldBack.addAll(waiting);
     }
     return best;
   }

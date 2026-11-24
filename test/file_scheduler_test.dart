@@ -153,7 +153,28 @@ void main() {
     );
     expect(scheduler.next(1), 0);
     scheduler.finished(0, ms: 100);
+    expect(scheduler.heldBack, isEmpty);
     expect(scheduler.next(2), isNull);
+    expect(scheduler.heldBack, {'a_test.dart'});
+  });
+
+  test('an ordered file holds no worker back while other files have tests', () {
+    final scheduler = FileScheduler(
+      {
+        'a_test.dart': [0, 1, 2],
+        'b_test.dart': [3, 4, 5, 6],
+      },
+      expectedMs: (_) => 100,
+      ordered: {'a_test.dart'},
+    );
+    expect(scheduler.next(1), 0);
+    expect(scheduler.next(2), 3);
+    scheduler.finished(0, ms: 100);
+    scheduler.finished(3, ms: 100);
+    expect(scheduler.next(1), 1);
+    expect(scheduler.next(1), 2);
+    expect(scheduler.next(1), 6);
+    expect(scheduler.heldBack, isEmpty);
   });
 
   test('sends tiny tests of its own file in one batch', () {
