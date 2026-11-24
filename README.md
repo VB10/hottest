@@ -104,14 +104,18 @@ A binding that runs out of tests hands its workers to the others.
 
 ### Kernel cache
 
-After each compile the kernel goes to `~/.cache/shuttle/kernel`, one per checkout, SDK, compile options and `pubspec.lock`, with the timings of the run.
-A build directory without a kernel, like a fresh CI checkout, starts from it, and only the files whose content changed compile.
-That is usually only the project.
+After each compile the kernel goes to `~/.cache/shuttle/kernel`, one per SDK, compile options and `pubspec.lock`, with the timings of the run.
+A build directory without a kernel starts from it, and only the files whose content changed compile, in 1 to 2 seconds.
+That covers a fresh CI checkout, a worktree and a new clone alike: the compiler knows the project's files by their place below a virtual root, `org-dartlang-root:///test/a_test.dart`, so the kernel holds no path of the checkout.
+The root is the lowest directory that holds the project and its relative path dependencies.
+Stack traces, compile errors and test locations print with the real paths.
+A test that reads the URI of a stack frame itself sees the virtual one, like spot's timeline for the lines of the test files.
+`--watch` compiles with the real paths.
 Cache the directory on CI like the pub cache, keyed by the lockfile, for example with `actions/cache` on `~/.cache/shuttle`.
 The four newest kernels stay, a few hundred megabytes each.
 
-The kernel names the project's files by their path, so another checkout cannot start from it.
-A worktree, a fresh clone or another project starts from the package kernels in `~/.cache/shuttle/packages` instead: one kernel per hosted or SDK package, valid as long as the package, everything it depends on, the SDK and the compile options are the same.
+A changed `pubspec.lock` has no kernel yet, and the compiler drops a kernel as a whole when one of its packages moved to another version.
+That compile, and the first one of another project, starts from the package kernels in `~/.cache/shuttle/packages` instead: one kernel per hosted or SDK package, valid as long as the package, everything it depends on, the SDK and the compile options are the same.
 The compile then reads them and compiles only the project and its path dependencies, about 2 to 4 seconds instead of 10 to 15.
 When a package has no kernel yet, a compile of the whole program split by package runs at a low priority next to the tests and caches the missing ones.
 They take up to 4 GB, the least recently used go first.

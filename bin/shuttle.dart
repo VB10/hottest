@@ -52,6 +52,7 @@ import 'package:shuttle/src/static_state.dart';
 import 'package:shuttle/src/test_config.dart';
 import 'package:shuttle/src/test_on.dart';
 import 'package:shuttle/src/test_report.dart';
+import 'package:shuttle/src/virtual_root.dart';
 import 'package:vm_service/vm_service.dart' as vm;
 import 'package:vm_service/vm_service_io.dart' as vm_io;
 
@@ -73,6 +74,16 @@ final String _packageConfigPath = _findUp('.dart_tool/package_config.json');
 final String? _profileDir = Platform.environment['SHUTTLE_PROFILE'];
 
 final String shuttleRoot = Platform.environment['SHUTTLE_ROOT'] ?? File.fromUri(Platform.script).parent.parent.path;
+
+/// The directory the compiler knows the project's files relative to.
+final VirtualRoot _virtualRoot = () {
+  final config = jsonDecode(File(_packageConfigPath).readAsStringSync()) as Map;
+  return VirtualRoot.of(
+    current: Directory.current.path,
+    packageConfig: _packageConfigPath,
+    packageRootUris: [for (final package in (config['packages'] as List).cast<Map>()) package['rootUri'] as String],
+  );
+}();
 
 /// The lockfile, here or at the root of a pub workspace.
 final String _lockfilePath = _findUp('pubspec.lock');
@@ -1212,7 +1223,7 @@ Future<File> _writeEntry(List<String> testFiles, {required _Sdk sdk}) async {
     ..writeln("import 'package:test_api/scaffolding.dart' show Skip, Tags, Timeout;");
   if (flutter) {
     buffer
-      ..writeln("import 'dart:io' show Platform;")
+      ..writeln("import 'dart:io' show Directory, Platform;")
       ..writeln("import 'package:flutter_test/flutter_test.dart';");
   }
   for (final MapEntry(key: config, value: alias) in configAliases.entries) {
@@ -1224,6 +1235,9 @@ Future<File> _writeEntry(List<String> testFiles, {required _Sdk sdk}) async {
   // Per file, as flutter test runs it in its own isolate: a golden
   // comparator relative to the file, then the config, which may replace
   // the comparator, around the file's tests.
+  if (flutter) {
+    buffer.writeln('final _projectDirectory = Directory.current.uri;');
+  }
   buffer.writeln('Future<void> _main() async {');
   for (var i = 0; i < testFiles.length; i++) {
     final file = testFiles[i];
@@ -1234,7 +1248,8 @@ Future<File> _writeEntry(List<String> testFiles, {required _Sdk sdk}) async {
     // applies to this file, as in its own isolate.
     buffer.writeln("  await declareFile('$name', () async {");
     if (flutter) {
-      buffer.writeln("    goldenFileComparator = LocalFileComparator(Uri.parse('${File(file).absolute.uri}'));");
+      // Relative, so the entry is the same in every checkout.
+      buffer.writeln("    goldenFileComparator = LocalFileComparator(_projectDirectory.resolve('${Uri.file(file)}'));");
     }
     buffer.writeln('    await ($execute)(() async {');
     if (flutter) {
@@ -1511,23 +1526,20 @@ Future<({_FrontendServer compiler, File entry, Map<String, String> broken})> _co
   }
 }
 
-/// Kernel of an earlier compile of this checkout with the same dependencies,
-/// in `~/.cache/shuttle/kernel`, for a build directory without one, like on
-/// CI.
+/// Kernel of an earlier compile of the project with the same dependencies, in
+/// `~/.cache/shuttle/kernel`, for a build directory without one: on CI, in a
+/// worktree, in a fresh clone.
 ///
 /// The frontend server starts from it and compiles the sources whose content
-/// changed, usually a few of the project's. Another checkout starts from the
-/// package kernels instead, see [_PackageKernels]. Caching `~/.cache/shuttle`
-/// on CI, next to the pub cache, keeps both there.
+/// changed, usually a few of the project's. The kernel holds no path of the
+/// checkout, see [VirtualRoot], so every checkout of the project shares it.
+/// After a change of the dependencies the compile starts from the package
+/// kernels instead, see [_PackageKernels]. Caching `~/.cache/shuttle` on CI,
+/// next to the pub cache, keeps both there.
 class _KernelCache {
-  _KernelCache(_Sdk sdk, _Options options)
-    : _file = File(_kernelCachePath(sdk, options, checkout: true)),
-      _timings = File(_kernelCachePath(sdk, options, checkout: false));
+  _KernelCache(_Sdk sdk, _Options options) : _file = File(_kernelCachePath(sdk, options));
 
   final File _file;
-
-  /// The tests take as long in any checkout, so their timings are shared.
-  final File _timings;
 
   /// Copies the cached kernel to [dill], false when there is none.
   bool restore(File dill) {
@@ -1549,7 +1561,7 @@ class _KernelCache {
 
   void restoreTimings() {
     for (final name in _timingFiles) {
-      final cached = File('${_timings.path}.$name');
+      final cached = File('${_file.path}.$name');
       final own = File('$_outDir/$name');
       if (own.existsSync() || !cached.existsSync()) {
         continue;
@@ -1570,10 +1582,10 @@ class _KernelCache {
         continue;
       }
       try {
-        final temporary = File('${_timings.path}.$name.$pid');
+        final temporary = File('${_file.path}.$name.$pid');
         temporary.parent.createSync(recursive: true);
         own.copySync(temporary.path);
-        temporary.renameSync('${_timings.path}.$name');
+        temporary.renameSync('${_file.path}.$name');
       } on FileSystemException {
         // The next cold run orders the tests by declaration instead.
       }
@@ -1847,14 +1859,15 @@ void _keepNewestKernels(Directory directory, int count) {
 }
 
 /// One kernel per SDK, compile options and lockfile.
-String _kernelCachePath(_Sdk sdk, _Options options, {required bool checkout}) {
+String _kernelCachePath(_Sdk sdk, _Options options) {
   final home = Platform.environment['HOME'] ?? Directory.systemTemp.path;
   final cache = Platform.environment['XDG_CACHE_HOME'] ?? '$home/.cache';
   final lockfile = File(_lockfilePath);
   final key = stableHash([
-    // The kernel names the project's files by their path, so another
-    // checkout starts from the package kernels instead of replacing this one.
-    if (checkout) Directory.current.path,
+    // The kernel names the project's files by their place below the virtual
+    // root, which is the same in every checkout unless a path dependency
+    // lies outside the repository.
+    _virtualRoot.relative(Directory.current.path),
     sdk.frontendServer,
     if (sdk.isFlutter) sdk.trackingFlag,
     options.dillSuffix,
@@ -1898,8 +1911,13 @@ List<String> _compileFlags(_Sdk sdk, _Options options) {
   ];
 }
 
+/// What the compiler knows [path] by: a URI of [root], or the path itself.
+String _uriOf(VirtualRoot? root, String path) {
+  return root == null ? path : root.uriOf(path, current: Directory.current.path);
+}
+
 class _FrontendServer {
-  _FrontendServer._(this._process) {
+  _FrontendServer._(this._process, this._root) {
     _process.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen(_onLine);
     _process.stderr.transform(utf8.decoder).listen(_output.write);
     // Without this, a compiler that crashed left the compile waiting with
@@ -1914,20 +1932,26 @@ class _FrontendServer {
   }
 
   static Future<_FrontendServer> start(_Sdk sdk, File dill, _Options options) async {
+    // Hot reload and the watcher go by the real paths of the files.
+    final root = options.watch ? null : _virtualRoot;
     final process = await Process.start(sdk.aotRuntime, [
       sdk.frontendServer,
       ..._compileFlags(sdk, options),
       '--incremental',
       // Lists every source it reads, so the runner can watch them.
       '--print-incremental-dependencies',
+      if (root != null) ...['--filesystem-root', root.path, '--filesystem-scheme', VirtualRoot.scheme],
       '--packages',
-      _packageConfigPath,
+      _uriOf(root, _packageConfigPath),
       '--output-dill',
       dill.path,
       if (dill.existsSync()) ...['--initialize-from-dill', dill.path],
     ]);
-    return _FrontendServer._(process);
+    return _FrontendServer._(process, root);
   }
+
+  /// Null when the compiler knows the files by their real paths.
+  final VirtualRoot? _root;
 
   final Process _process;
   final _output = StringBuffer();
@@ -1941,7 +1965,7 @@ class _FrontendServer {
   List<String> get sourcePaths {
     return [
       for (final uri in sources)
-        if (uri.scheme == 'file') uri.toFilePath(),
+        if (uri.scheme == 'file') uri.toFilePath() else ?_root?.fileOf(uri),
     ]..sort();
   }
 
@@ -1971,14 +1995,14 @@ class _FrontendServer {
       _result?.complete(errors == 0 ? parts[1] : null);
       return;
     }
-    _output.writeln(line);
+    _output.writeln(_root?.inPaths(line) ?? line);
   }
 
   /// Full compile, returns the written dill.
   Future<String> compile(File entry) async {
     _output.clear();
     final result = _result = Completer();
-    _process.stdin.writeln('compile ${entry.absolute.uri}');
+    _process.stdin.writeln('compile ${_uriOf(_root, entry.path)}');
     final dill = await result.future;
     if (dill == null) {
       throw _CompileError(_output.toString());
@@ -3106,7 +3130,9 @@ class _Worker {
 
   String get log => _log.toString();
 
-  void _onLine(String line) {
+  void _onLine(String rawLine) {
+    // Stack traces and test locations with the files they mean.
+    final line = _virtualRoot.inFileUris(rawLine);
     final start = line.indexOf(_protocolPrefix);
     if (start < 0) {
       const marker = 'The Dart VM service is listening on ';
