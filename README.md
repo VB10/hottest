@@ -148,7 +148,8 @@ A test that fails in a shared worker and passes in a fresh one gets a report lik
 
 ### Files that set up once
 
-A file with a `setUpAll`, or with an object that `main()` creates and its tests change, runs in one worker, in order.
+A file with a `setUpAll` that is taken down again, by a `tearDownAll` or an `addTearDown`, runs in one worker, in order.
+So does a file with an object that `main()` creates and its tests change.
 Split over workers, every worker would set it up again: a second database on the same port, or a precompile in each.
 
 When that made the run longer, because a worker had nothing to do while such a file still had tests, the run says so:
@@ -158,7 +159,7 @@ When that made the run longer, because a worker had nothing to do while such a f
   Their tests share what is set up once, so each file ran in one worker
   while other workers had nothing to do.
 
-  test/api_test.dart:12  setUpAll
+  test/api_test.dart:12  setUpAll with a tear down
   test/cart_test.dart:8  cart is created once and changed by the tests
 
   ✓ Fine for a resource the tests share on purpose, like a database.
@@ -168,6 +169,7 @@ When that made the run longer, because a worker had nothing to do while such a f
 That is right for a resource the tests share on purpose.
 Where it only saved writing the set up twice, move it into the tests or a function they call, and the file runs in parallel again.
 A variable each test assigns itself does not count, like a server every test starts and `tearDown` closes.
+Neither does a `setUpAll` that nothing takes down, like one that sets a flag: it could as well be code in `main()`, so its tests run in any worker.
 
 ### Flutter's settings
 

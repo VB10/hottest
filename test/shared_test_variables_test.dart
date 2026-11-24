@@ -217,17 +217,45 @@ void main() {
   group('what keeps the tests of a file in one worker', () {
     String? sharedSetUp(String source) => findSharedSetUp(source, path: 'a_test.dart')?.toString();
 
-    test('a setUpAll, also in a group', () {
+    test('a setUpAll with a tearDownAll, also in a group', () {
       expect(
         sharedSetUp('''
 void main() {
   group('db', () {
     setUpAll(startDatabase);
+    tearDownAll(stopDatabase);
     test('a', () {});
   });
 }
 '''),
-        'a_test.dart:3 setUpAll',
+        'a_test.dart:3 setUpAll with a tear down',
+      );
+    });
+
+    test('a setUpAll that registers its tear down', () {
+      expect(
+        sharedSetUp('''
+void main() {
+  setUpAll(() async {
+    final server = await Server.start();
+    addTearDown(server.close);
+  });
+  test('a', () {});
+}
+'''),
+        'a_test.dart:2 setUpAll with a tear down',
+      );
+    });
+
+    test('not a setUpAll nothing takes down, it could be code in main', () {
+      expect(
+        sharedSetUp('''
+void main() {
+  setUpAll(() => glyph.ascii = true);
+  test('a', () {});
+}
+'''),
+        isNull,
       );
     });
 
