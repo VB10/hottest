@@ -253,15 +253,20 @@ Future<int> _runOnce(_Options options) async {
 
   phase = Stopwatch()..start();
   var broken = const <String, String>{};
+  final kernelCache = _KernelCache(sdk, options)..restoreTimings();
+  var fromCache = false;
   if (!upToDate) {
+    fromCache = !dill.existsSync() && kernelCache.restore(dill);
     final compiled = await _compileTestFiles(sdk, dill, options, testFiles);
     final compiler = compiled.compiler;
     broken = compiled.broken;
     await compiler.quit();
     sourcesFile.writeAsStringSync(compiler.sourcePaths.join('\n'));
     fingerprintFile.writeAsStringSync(_fingerprint(sourcesFile)!);
+    kernelCache.store(dill);
   }
-  phases[upToDate ? 'compile (cached)' : 'compile'] = phase.elapsedMilliseconds;
+  phases[upToDate ? 'compile (cached)' : (fromCache ? 'compile (from ~/.cache)' : 'compile')] =
+      phase.elapsedMilliseconds;
 
   phase = Stopwatch()..start();
   final bundled = await assetsRebuilt;
@@ -300,6 +305,7 @@ Future<int> _runOnce(_Options options) async {
     phases['coverage'] = phase.elapsedMilliseconds;
   }
   await pool.exit();
+  kernelCache.storeTimings();
 
   _report(names, results);
   _reportBroken(broken);
@@ -1454,6 +1460,122 @@ Future<({_FrontendServer compiler, File entry, Map<String, String> broken})> _co
       }
     }
   }
+}
+
+/// Kernel of an earlier compile of a project with the same dependencies, in
+/// `~/.cache/shuttle/kernel`, for a build directory without one, like on CI.
+///
+/// The frontend server starts from it and compiles the sources whose content
+/// changed, usually only the project's, so the SDK and the packages it
+/// depends on compile once per lockfile instead of once per checkout.
+/// Caching that directory on CI, next to the pub cache, keeps it there.
+class _KernelCache {
+  _KernelCache(_Sdk sdk, _Options options) : _file = File(_kernelCachePath(sdk, options));
+
+  final File _file;
+
+  /// Copies the cached kernel to [dill], false when there is none.
+  bool restore(File dill) {
+    if (!_file.existsSync()) {
+      return false;
+    }
+    try {
+      dill.parent.createSync(recursive: true);
+      _file.copySync(dill.path);
+      return true;
+    } on FileSystemException {
+      return false;
+    }
+  }
+
+  /// What the tests took last time, so a build directory without them still
+  /// runs the longest first and splits the workers by time.
+  static const _timingFiles = ['timings.json', 'set_up.json'];
+
+  void restoreTimings() {
+    for (final name in _timingFiles) {
+      final cached = File('${_file.path}.$name');
+      final own = File('$_outDir/$name');
+      if (own.existsSync() || !cached.existsSync()) {
+        continue;
+      }
+      try {
+        own.parent.createSync(recursive: true);
+        cached.copySync(own.path);
+      } on FileSystemException {
+        // Without them the tests run in declaration order.
+      }
+    }
+  }
+
+  void storeTimings() {
+    for (final name in _timingFiles) {
+      final own = File('$_outDir/$name');
+      if (!own.existsSync()) {
+        continue;
+      }
+      try {
+        final temporary = File('${_file.path}.$name.$pid');
+        own.copySync(temporary.path);
+        temporary.renameSync('${_file.path}.$name');
+      } on FileSystemException {
+        // The next cold run orders the tests by declaration instead.
+      }
+    }
+  }
+
+  /// Keeps [dill] for the next build directory without one.
+  void store(File dill) {
+    try {
+      _file.parent.createSync(recursive: true);
+      // Another run may read the cache meanwhile, so it only ever sees a
+      // complete file.
+      final temporary = File('${_file.path}.$pid');
+      dill.copySync(temporary.path);
+      temporary.renameSync(_file.path);
+      _keepNewestKernels(_file.parent, 4);
+    } on FileSystemException catch (error) {
+      stderr.writeln('Could not cache the compiled tests in ${_file.parent.path}: ${error.message}');
+    }
+  }
+}
+
+/// Deletes all but the [count] newest kernels in [directory], each takes a
+/// few hundred megabytes, with the timings that belong to them.
+void _keepNewestKernels(Directory directory, int count) {
+  final kernels = directory.listSync().whereType<File>().where((it) => it.path.endsWith('.dill')).toList()
+    ..sort((a, b) => b.statSync().modified.compareTo(a.statSync().modified));
+  for (final old in kernels.skip(count)) {
+    for (final file in directory.listSync().whereType<File>()) {
+      if (file.path.startsWith(old.path)) {
+        file.deleteSync();
+      }
+    }
+  }
+}
+
+/// One kernel per SDK, compile options and lockfile.
+String _kernelCachePath(_Sdk sdk, _Options options) {
+  final home = Platform.environment['HOME'] ?? Directory.systemTemp.path;
+  final cache = Platform.environment['XDG_CACHE_HOME'] ?? '$home/.cache';
+  final lockfile = File(_lockfilePath);
+  final key = _stableHash([
+    sdk.frontendServer,
+    if (sdk.isFlutter) sdk.trackingFlag,
+    options.dillSuffix,
+    if (lockfile.existsSync()) lockfile.readAsStringSync(),
+  ]);
+  return '$cache/shuttle/kernel/$key.dill';
+}
+
+/// FNV-1a, the same in every run, unlike [String.hashCode].
+String _stableHash(List<String> parts) {
+  var hash = 0xcbf29ce484222325;
+  for (final unit in parts.join('\u0000').codeUnits) {
+    hash ^= unit;
+    hash *= 0x100000001b3;
+  }
+  return (hash >>> 32).toRadixString(16) + (hash & 0xFFFFFFFF).toRadixString(16).padLeft(8, '0');
 }
 
 /// Prints why the [broken] test files don't compile.
