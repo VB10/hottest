@@ -793,6 +793,7 @@ class _Options {
   _Options({
     required this.workers,
     required this.asserts,
+    this.dartDefines = const [],
     required this.dartFlags,
     required this.name,
     required this.forceCompile,
@@ -848,6 +849,10 @@ class _Options {
     return _Options(
       workers: int.tryParse(value('workers') ?? '') ?? defaultWorkers,
       asserts: !args.contains('--no-asserts'),
+      dartDefines: [
+        for (final arg in args)
+          if (arg.startsWith('--dart-define=')) arg.substring('--dart-define='.length),
+      ],
       dartFlags: value('dart-flags'),
       name: value('name'),
       forceCompile: args.contains('--force-compile'),
@@ -887,6 +892,9 @@ class _Options {
 
   final int workers;
   final bool asserts;
+
+  /// `--dart-define` values, `NAME=value`, like flutter test takes them.
+  final List<String> dartDefines;
   final String? dartFlags;
   final String? name;
   final bool forceCompile;
@@ -930,7 +938,10 @@ class _Options {
   /// executable, or a command like `puro flutter`.
   final _SdkRequest? sdk;
 
-  String get dillSuffix => asserts ? '' : '_noasserts';
+  String get dillSuffix {
+    final defines = dartDefines.isEmpty ? '' : '_${dartDefines.join(',').hashCode.toRadixString(36)}';
+    return '${asserts ? '' : '_noasserts'}$defines';
+  }
 }
 
 /// The SDK the tests run on: Flutter's `flutter_tester` for a project that
@@ -1484,6 +1495,7 @@ class _FrontendServer {
       '-Ddart.vm.profile=false',
       '-Ddart.vm.product=false',
       if (options.asserts) '--enable-asserts',
+      for (final define in options.dartDefines) '-D$define',
       '--packages',
       _packageConfigPath,
       '--output-dill',
