@@ -1619,6 +1619,15 @@ class _FrontendServer {
   _FrontendServer._(this._process) {
     _process.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen(_onLine);
     _process.stderr.transform(utf8.decoder).listen(_output.write);
+    // Without this, a compiler that crashed left the compile waiting with
+    // nothing else to do, and the Dart VM ended the run with exit code 0.
+    _process.exitCode.then((code) {
+      final result = _result;
+      if (result != null && !result.isCompleted) {
+        _output.writeln('The frontend server exited with $code.');
+        result.complete(null);
+      }
+    });
   }
 
   static Future<_FrontendServer> start(_Sdk sdk, File dill, _Options options) async {
