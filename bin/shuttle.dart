@@ -2413,8 +2413,11 @@ class _Pools {
   Future<List<String>?> redeclare() async {
     final otherBindings = await Future.wait(_pools.map((it) => it.redeclare()));
     for (var i = 0; i < _pools.length; i++) {
-      // What a pool leaves out is exactly what the next pool declares.
-      final expected = i + 1 < _pools.length ? _pools[i + 1].files! : const <String>{};
+      // A pool that declares every file leaves out exactly what the next
+      // pool declares. One that declares only its own files, as a pool does
+      // once it found another binding, leaves out none.
+      final declaresAll = _pools[i].files == null;
+      final expected = declaresAll && i + 1 < _pools.length ? _pools[i + 1].files! : const <String>{};
       final leftOut = otherBindings[i].toSet();
       if (leftOut.length != expected.length || !expected.containsAll(leftOut)) {
         return null;
