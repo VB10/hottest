@@ -196,7 +196,7 @@ Future<void> declareFile(
     ),
   );
   try {
-    await declarer.declare(declare);
+    await declarer.declare(() => runZoned(declare, zoneValues: {#test.declarer: _RecordingDeclarer(declarer, path)}));
   } on Object catch (error) {
     if (!'$error'.contains('Binding is already initialized')) {
       rethrow;
@@ -206,6 +206,63 @@ Future<void> declareFile(
   }
   _filePaths.add(path);
   _fileGroups.add(declarer.build());
+}
+
+/// The files that take down after their last test what they set up, with a
+/// `tearDownAll` or with an `addTearDown` in a `setUpAll`. What is taken
+/// down is a resource, like a database, that only one worker should start.
+final _tearingDown = <String>{};
+
+/// Passes the declarations of the file at [_file] on to [_declarer], and
+/// records which files tear down, which the declarer keeps to itself.
+///
+/// It forwards by name, so it fits every version of test_api, whose
+/// declarer gained parameters over time.
+class _RecordingDeclarer implements Declarer {
+  _RecordingDeclarer(this._declarer, this._file);
+
+  final Declarer _declarer;
+  final String _file;
+
+  /// [body] with this recorder as the declarer that `test`, `group` and
+  /// `addTearDown` find, around the declarer the zone has by then.
+  dynamic Function() _recording(Function body, {required bool around}) {
+    return () {
+      final recorder = around ? _RecordingDeclarer(Declarer.current!, _file) : this;
+      return runZoned(() => (body as dynamic)(), zoneValues: {#test.declarer: recorder});
+    };
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) {
+    final arguments = [...invocation.positionalArguments];
+    final Function member;
+    switch (invocation.memberName) {
+      case #test:
+        member = _declarer.test;
+      case #group:
+        member = _declarer.group;
+        // The group declares into a declarer of its own.
+        arguments[1] = _recording(arguments[1] as Function, around: true);
+      case #setUp:
+        member = _declarer.setUp;
+      case #tearDown:
+        member = _declarer.tearDown;
+      case #setUpAll:
+        member = _declarer.setUpAll;
+        // An addTearDown in it goes to the current declarer.
+        arguments[0] = _recording(arguments[0] as Function, around: false);
+      case #tearDownAll:
+        member = _declarer.tearDownAll;
+        _tearingDown.add(_file);
+      case #addTearDownAll:
+        member = _declarer.addTearDownAll;
+        _tearingDown.add(_file);
+      default:
+        return super.noSuchMethod(invocation);
+    }
+    return Function.apply(member, arguments, invocation.namedArguments);
+  }
 }
 
 Future<void> _runWorker(
@@ -363,6 +420,7 @@ Future<void> _runWorker(
       if (_profiling) 'processCpuMs': _processCpuMicros() ~/ 1000,
       if (_profiling) 'at': DateTime.now().millisecondsSinceEpoch,
       'setUpAllMs': setUpAllWatch.elapsedMilliseconds,
+      if (_tearingDown.contains(_fileOf(groups))) 'tearsDown': true,
       'errors': errors,
       if (errors.isNotEmpty || _profiling) 'output': output.toString(),
     });

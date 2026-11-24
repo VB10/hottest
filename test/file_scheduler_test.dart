@@ -158,6 +158,18 @@ void main() {
     expect(scheduler.heldBack, {'a_test.dart'});
   });
 
+  test('stops sharing a file once it is kept together', () {
+    final scheduler = FileScheduler({
+      'a_test.dart': [0, 1, 2, 3, 4, 5],
+    }, expectedMs: (_) => 100);
+    expect(scheduler.next(1), 0);
+    scheduler.finished(0, ms: 100);
+    expect(scheduler.next(2), 5);
+    scheduler.keepTogether('a_test.dart');
+    expect(scheduler.next(3), isNull);
+    expect(scheduler.next(1), 1);
+  });
+
   test('an ordered file holds no worker back while other files have tests', () {
     final scheduler = FileScheduler(
       {

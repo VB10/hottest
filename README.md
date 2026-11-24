@@ -150,6 +150,7 @@ A test that fails in a shared worker and passes in a fresh one gets a report lik
 
 A file with a `setUpAll` that is taken down again, by a `tearDownAll` or an `addTearDown`, runs in one worker, in order.
 So does a file with an object that `main()` creates and its tests change.
+The worker records the tear down while it declares and runs the file, so one registered in a function the `setUpAll` calls counts too.
 Split over workers, every worker would set it up again: a second database on the same port, or a precompile in each.
 
 When that made the run longer, because a worker had nothing to do while such a file still had tests, the run says so:
@@ -159,7 +160,7 @@ When that made the run longer, because a worker had nothing to do while such a f
   Their tests share what is set up once, so each file ran in one worker
   while other workers had nothing to do.
 
-  test/api_test.dart:12  setUpAll with a tear down
+  test/api_test.dart:12  takes down after its last test what it set up
   test/cart_test.dart:8  cart is created once and changed by the tests
 
   ✓ Fine for a resource the tests share on purpose, like a database.

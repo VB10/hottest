@@ -69,20 +69,11 @@ List<SharedTestVariable> findSharedTestVariables(String source, {required String
   return scanner.findings()..sort((a, b) => a.declarationLine.compareTo(b.declarationLine));
 }
 
-/// Why the tests of a file belong in one worker, null when each can run in
-/// any worker.
+/// The object `main()` of a test file creates and its tests change, null
+/// without one.
 ///
-/// A `setUpAll` whose work is taken down again, by a `tearDownAll` or an
-/// `addTearDown`, holds a resource: a database, a server, a process. Split
-/// over workers every worker starts one of its own, on the same port or the
-/// same files.
-///
-/// A `setUpAll` nothing takes down could as well be code in `main()`, which
-/// runs in every worker anyway, so its tests run wherever a worker is free.
-/// What running it again costs is the scheduler's business.
-///
-/// An object `main()` creates that the tests change keeps the file together
-/// too, as a test may rely on what the tests before it did to it.
+/// A test may rely on what the tests before it did to that object, so the
+/// tests of the file belong in one worker, in order.
 ///
 /// A variable a test assigns itself is no reason, like a server each test
 /// starts and `tearDown` closes.
@@ -94,10 +85,6 @@ SharedSetUp? findSharedSetUp(String source, {required String path}) {
   }
   final scanner = _Scanner(path, result.lineInfo);
   scanner.scanBody(main.first.functionExpression.body, const {});
-  final setUpAllLine = scanner.setUpAllLine;
-  if (setUpAllLine != null && scanner.hasTearDownAll) {
-    return SharedSetUp(path: path, line: setUpAllLine, description: 'setUpAll with a tear down');
-  }
   final changed = scanner.findings().where((it) => it.reason == SharedTestVariableReason.mutatedWithoutReset);
   if (changed.isEmpty) {
     return null;
@@ -110,7 +97,7 @@ SharedSetUp? findSharedSetUp(String source, {required String path}) {
   );
 }
 
-/// What the tests of a file share, see [findSharedSetUp].
+/// What the tests of a file share, and where the file declares it.
 class SharedSetUp {
   const SharedSetUp({required this.path, required this.line, required this.description});
 
@@ -184,13 +171,6 @@ class _Scanner {
   final LineInfo _lineInfo;
   final List<_Variable> _variables = [];
 
-  /// The first `setUpAll` of the file.
-  int? setUpAllLine;
-
-  /// Whether something takes down what a `setUpAll` set up: a `tearDownAll`,
-  /// or an `addTearDown` in a `setUpAll`.
-  bool hasTearDownAll = false;
-
   int _line(AstNode node) => _lineInfo.getLocation(node.offset).lineNumber;
 
   /// Scans the body of `main()` or of a `group()` callback.
@@ -249,17 +229,6 @@ class _Scanner {
         scanBody(callback.body, visible);
       }
       return;
-    }
-    if (function == 'setUpAll') {
-      setUpAllLine ??= _line(expression);
-      // shortcut: by the text of the callback, a tear down registered in a
-      // function it calls is not seen.
-      if (expression.argumentList.toSource().contains('addTearDown(')) {
-        hasTearDownAll = true;
-      }
-    }
-    if (function == 'tearDownAll') {
-      hasTearDownAll = true;
     }
     // All arguments, so a tear-off like tearDown(events.clear) counts too.
     final isTearDown = function == 'tearDown' || function == 'addTearDown';

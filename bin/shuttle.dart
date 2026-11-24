@@ -800,6 +800,16 @@ SharedSetUp? _sharedSetUpOf(String path) {
   return file.existsSync() ? findSharedSetUp(file.readAsStringSync(), path: path) : null;
 }
 
+/// Where [file] below `test/` takes down what its tests share.
+SharedSetUp _tearDownOf(String file) {
+  final path = 'test/$file';
+  final source = File(path);
+  final lines = source.existsSync() ? source.readAsLinesSync() : const <String>[];
+  // The line of a helper is not known, the file then counts from its top.
+  final line = lines.indexWhere((it) => it.contains('tearDownAll(') || it.contains('addTearDown('));
+  return SharedSetUp(path: path, line: line + 1, description: 'takes down after its last test what it set up');
+}
+
 /// Says which files run in one worker because of [sharedSetUps].
 void _reportSharedSetUps(List<SharedSetUp> sharedSetUps, {required bool verbose}) {
   final shown = sharedSetUps.take(verbose ? sharedSetUps.length : 5).toList();
@@ -2116,6 +2126,7 @@ class _Result {
     this.isolationDependent = false,
     this.skipped = false,
     this.setUpAllMs = 0,
+    this.tearsDown = false,
     this.reliesOnEarlierTests = false,
     this.cpuMs,
     this.processCpuMs,
@@ -2127,6 +2138,9 @@ class _Result {
   final int? at;
 
   final int ms;
+
+  /// Its file takes down after the last test what it set up.
+  final bool tearsDown;
 
   /// For `SHUTTLE_PROFILE`: CPU of the worker process so far, and which one.
   final int? processCpuMs;
@@ -2179,6 +2193,9 @@ class _History {
     if (_failedFile.existsSync()) {
       failed = (jsonDecode(_failedFile.readAsStringSync()) as List).cast<String>().toSet();
     }
+    if (_tearingDownFile.existsSync()) {
+      tearingDown = (jsonDecode(_tearingDownFile.readAsStringSync()) as List).cast<String>().toSet();
+    }
     if (_setUpFile.existsSync()) {
       setUpMs = (jsonDecode(_setUpFile.readAsStringSync()) as Map).cast<String, int>();
     }
@@ -2204,6 +2221,12 @@ class _History {
   Map<String, int> setUpMs = {};
   static File get _setUpFile => File('$_outDir/set_up.json');
 
+  /// Files that took down after their last test what they set up, which a
+  /// worker only knows once it ran their setUpAll. Kept in one worker from
+  /// the start of the next run.
+  Set<String> tearingDown = {};
+  static File get _tearingDownFile => File('$_outDir/tearing_down.json');
+
   /// Files whose tests rely on the tests before them, so they run in one
   /// worker in order, with the test that showed it and the one it relies on.
   Map<String, Map<String, dynamic>> ordered = {};
@@ -2218,6 +2241,7 @@ class _History {
     _failedFile.writeAsStringSync(jsonEncode(failed.toList()..sort()));
     _orderedFile.writeAsStringSync(jsonEncode(ordered));
     _setUpFile.writeAsStringSync(jsonEncode(setUpMs));
+    _tearingDownFile.writeAsStringSync(jsonEncode(tearingDown.toList()..sort()));
   }
 }
 
@@ -2608,6 +2632,13 @@ class _WorkerPool {
     // The state of the worker right after a test failed in it, to compare
     // with a fresh worker in which the test passes.
     final failureStates = <int, StaticStateSnapshot>{};
+    // Files a worker reported to take down after their last test, in this
+    // run or the one before.
+    final tearingDown = {
+      for (final file in _history.tearingDown)
+        if (byFile.containsKey(file)) file,
+    };
+    final ranWithoutTearDown = <String>{};
     final sharedSetUps = [
       for (final file in files)
         if (byFile[file]!.length > 1) ?_sharedSetUpOf('test/$file'),
@@ -2615,7 +2646,11 @@ class _WorkerPool {
     final scheduler = FileScheduler(
       {for (final file in files) file: byFile[file]!},
       expectedMs: expectedMs,
-      ordered: {..._history.ordered.keys, for (final setUp in sharedSetUps) setUp.path.substring('test/'.length)},
+      ordered: {
+        ..._history.ordered.keys,
+        ...tearingDown,
+        for (final setUp in sharedSetUps) setUp.path.substring('test/'.length),
+      },
       workers: slots,
       setUpMs: _history.setUpMs,
     );
@@ -2623,7 +2658,7 @@ class _WorkerPool {
     // still had tests.
     reports.add(() {
       final heldBack = [
-        for (final setUp in sharedSetUps)
+        for (final setUp in [...sharedSetUps, ...tearingDown.map(_tearDownOf)])
           if (scheduler.heldBack.contains(setUp.path.substring('test/'.length))) setUp,
       ];
       if (heldBack.isNotEmpty) {
@@ -2715,6 +2750,13 @@ class _WorkerPool {
           );
           results[index] = result;
           // The round trip, as thousands of tiny tests take mostly that.
+          // Known with the first test of the file, before it is shared.
+          if (result.tearsDown) {
+            tearingDown.add(file);
+            scheduler.keepTogether(file);
+          } else {
+            ranWithoutTearDown.add(file);
+          }
           scheduler.finished(index, ms: roundTrip.elapsedMilliseconds, setUpAllMs: result.setUpAllMs);
           progress.finished(
             worker.id,
@@ -2872,6 +2914,12 @@ class _WorkerPool {
       }
     }
     _history.setUpMs = scheduler.setUpMs;
+    // A file whose tests all ran without a tear down has none any more.
+    final reported = {
+      for (final index in results.keys)
+        if (results[index]!.tearsDown) _split(names[index]).$1,
+    };
+    _history.tearingDown = {..._history.tearingDown.difference(ranWithoutTearDown), ...reported};
     _remember(names, results);
     return results;
   }
@@ -3267,6 +3315,7 @@ class _Worker {
             map['output'] as String?,
             skipped: map['skipped'] == true,
             setUpAllMs: map['setUpAllMs'] as int? ?? 0,
+            tearsDown: map['tearsDown'] == true,
             cpuMs: map['cpuMs'] as int?,
             processCpuMs: map['processCpuMs'] as int?,
             worker: id,

@@ -25,10 +25,11 @@ class FileScheduler {
   FileScheduler(
     Map<String, List<int>> testsByFile, {
     required this._expectedMs,
-    this._ordered = const {},
+    Set<String> ordered = const {},
     this.workers = 1,
     Map<String, int> setUpMs = const {},
   }) : setUpMs = {...setUpMs},
+       _ordered = {...ordered},
        _remaining = {
          for (final MapEntry(:key, :value) in testsByFile.entries) key: [...value],
        },
@@ -97,6 +98,10 @@ class FileScheduler {
   /// The ordered files that still had tests to run when a worker ran out of
   /// work: where keeping a file in one worker made the run longer.
   final Set<String> heldBack = {};
+
+  /// Keeps the tests left of [file] with the worker that claimed it, once a
+  /// test of it showed that they share what only one worker should set up.
+  void keepTogether(String file) => _ordered.add(file);
 
   var _changed = Completer<void>();
   final _drained = Completer<void>();
@@ -248,8 +253,9 @@ class FileScheduler {
       }
       final setUpMs = _setUpMsOf(file);
       // Its first test is still running, sharing it might repeat an
-      // expensive set up.
-      if (setUpMs == null) {
+      // expensive set up. And only that test tells whether the file takes
+      // down what it set up, which keeps it together.
+      if (setUpMs == null || !_first.containsKey(file)) {
         continue;
       }
       final leftMs = _leftMs(file);
