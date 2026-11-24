@@ -146,6 +146,21 @@ A test that fails in a shared worker and passes in a fresh one gets a report lik
   Values compare by shape, because object identities differ between processes: primitives by value, collections by length, objects by type.
 - The variables come from reading the test file: variables in `main()` or a `group()` that `setUpAll` or a test assigns, or a test changes, without a reset in `setUp`, `tearDown` or `addTearDown`.
 
+### Files that set up once
+
+A file with a `setUpAll`, or with an object that `main()` creates and its tests change, runs in one worker, in order.
+Split over workers, every worker would set it up again: a second database on the same port, or a precompile in each.
+
+```text
+↪ 2 files run in one worker each, not in parallel: the tests share what is set up once.
+  test/api_test.dart:12 setUpAll
+  test/cart_test.dart:8 cart is created once and changed by the tests
+```
+
+That is right for a resource the tests share on purpose.
+Where it only saved writing the set up twice, move it into the tests or a function they call, and the file runs in parallel again.
+A variable each test assigns itself does not count, like a server every test starts and `tearDown` closes.
+
 ### Flutter's settings
 
 Before the first test of a file, a worker puts back what tests set and `flutter_test` leaves in place.

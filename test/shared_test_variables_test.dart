@@ -213,4 +213,64 @@ void main() {
   test('a file that does not parse throws', () {
     expect(() => _find('void main() {'), throwsFormatException);
   });
+
+  group('what keeps the tests of a file in one worker', () {
+    String? sharedSetUp(String source) => findSharedSetUp(source, path: 'a_test.dart')?.toString();
+
+    test('a setUpAll, also in a group', () {
+      expect(
+        sharedSetUp('''
+void main() {
+  group('db', () {
+    setUpAll(startDatabase);
+    test('a', () {});
+  });
+}
+'''),
+        'a_test.dart:3 setUpAll',
+      );
+    });
+
+    test('an object main creates and the tests change', () {
+      expect(
+        sharedSetUp('''
+void main() {
+  final events = <String>[];
+  test('a', () => events.add('a'));
+}
+'''),
+        'a_test.dart:2 events is created once and changed by the tests',
+      );
+    });
+
+    test('not a variable every test assigns itself', () {
+      expect(
+        sharedSetUp('''
+void main() {
+  late Server server;
+  tearDown(() => server.close());
+  test('a', () async {
+    server = await Server.start();
+  });
+}
+'''),
+        isNull,
+      );
+    });
+
+    test('not a value main creates that the tests only read', () {
+      expect(
+        sharedSetUp('''
+void main() {
+  final start = DateTime(2025);
+  test('a', () {
+    final later = start.add(const Duration(seconds: 1));
+    expect(later.isAfter(start.add(Duration.zero)), isTrue);
+  });
+}
+'''),
+        isNull,
+      );
+    });
+  });
 }

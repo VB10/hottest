@@ -795,6 +795,25 @@ void _reportSharedTestVariables(List<String> testFiles) {
   }
 }
 
+SharedSetUp? _sharedSetUpOf(String path) {
+  final file = File(path);
+  return file.existsSync() ? findSharedSetUp(file.readAsStringSync(), path: path) : null;
+}
+
+/// Says which files run in one worker because of [sharedSetUps].
+void _reportSharedSetUps(List<SharedSetUp> sharedSetUps, {required bool verbose}) {
+  final files = sharedSetUps.length == 1 ? '1 file runs' : '${sharedSetUps.length} files run';
+  stdout.writeln('\n↪ $files in one worker each, not in parallel: the tests share what is set up once.');
+  for (final setUp in sharedSetUps.take(verbose ? sharedSetUps.length : 5)) {
+    stdout.writeln('  $setUp');
+  }
+  if (!verbose && sharedSetUps.length > 5) {
+    stdout.writeln('  and ${sharedSetUps.length - 5} more, --verbose lists them.');
+  }
+  stdout.writeln('  Right for a resource the tests share on purpose, like a database.');
+  stdout.writeln('  Otherwise let each test set up what it needs, so the tests of the file run in parallel.');
+}
+
 List<SharedTestVariable> _sharedTestVariablesOf(String path) {
   try {
     return findSharedTestVariables(File(path).readAsStringSync(), path: path);
@@ -2596,10 +2615,17 @@ class _WorkerPool {
     // The state of the worker right after a test failed in it, to compare
     // with a fresh worker in which the test passes.
     final failureStates = <int, StaticStateSnapshot>{};
+    final sharedSetUps = [
+      for (final file in files)
+        if (byFile[file]!.length > 1) ?_sharedSetUpOf('test/$file'),
+    ];
+    if (sharedSetUps.isNotEmpty) {
+      reports.add(() => _reportSharedSetUps(sharedSetUps, verbose: _options.verbose));
+    }
     final scheduler = FileScheduler(
       {for (final file in files) file: byFile[file]!},
       expectedMs: expectedMs,
-      ordered: _history.ordered.keys.toSet(),
+      ordered: {..._history.ordered.keys, for (final setUp in sharedSetUps) setUp.path.substring('test/'.length)},
       workers: slots,
       setUpMs: _history.setUpMs,
     );

@@ -69,6 +69,52 @@ List<SharedTestVariable> findSharedTestVariables(String source, {required String
   return scanner.findings()..sort((a, b) => a.declarationLine.compareTo(b.declarationLine));
 }
 
+/// Why the tests of a file belong in one worker, null when each can run in
+/// any worker.
+///
+/// What a `setUpAll` sets up, and an object `main()` creates that the tests
+/// change, exists once per worker. Split over workers every worker sets it up
+/// again: a second database on the same port, a compile that takes a minute
+/// in each. And a test may rely on what the tests before it did to it.
+///
+/// A variable a test assigns itself is no reason, like a server each test
+/// starts and `tearDown` closes.
+SharedSetUp? findSharedSetUp(String source, {required String path}) {
+  final result = parseString(content: source, path: path, throwIfDiagnostics: false);
+  final main = result.unit.declarations.whereType<FunctionDeclaration>().where((it) => it.name.lexeme == 'main');
+  if (result.errors.isNotEmpty || main.isEmpty) {
+    return null;
+  }
+  final scanner = _Scanner(path, result.lineInfo);
+  scanner.scanBody(main.first.functionExpression.body, const {});
+  final setUpAllLine = scanner.setUpAllLine;
+  if (setUpAllLine != null) {
+    return SharedSetUp(path: path, line: setUpAllLine, description: 'setUpAll');
+  }
+  final changed = scanner.findings().where((it) => it.reason == SharedTestVariableReason.mutatedWithoutReset);
+  if (changed.isEmpty) {
+    return null;
+  }
+  final variable = changed.reduce((a, b) => a.declarationLine <= b.declarationLine ? a : b);
+  return SharedSetUp(
+    path: path,
+    line: variable.declarationLine,
+    description: '${variable.name} is created once and changed by the tests',
+  );
+}
+
+/// What the tests of a file share, see [findSharedSetUp].
+class SharedSetUp {
+  const SharedSetUp({required this.path, required this.line, required this.description});
+
+  final String path;
+  final int line;
+  final String description;
+
+  @override
+  String toString() => '$path:$line $description';
+}
+
 /// What a callback of a test file is for, by the function it is passed to.
 enum _Role {
   /// `setUp`, `tearDown` and `addTearDown` run around every test, so what
@@ -131,6 +177,9 @@ class _Scanner {
   final LineInfo _lineInfo;
   final List<_Variable> _variables = [];
 
+  /// The first `setUpAll` of the file.
+  int? setUpAllLine;
+
   int _line(AstNode node) => _lineInfo.getLocation(node.offset).lineNumber;
 
   /// Scans the body of `main()` or of a `group()` callback.
@@ -189,6 +238,9 @@ class _Scanner {
         scanBody(callback.body, visible);
       }
       return;
+    }
+    if (function == 'setUpAll') {
+      setUpAllLine ??= _line(expression);
     }
     // All arguments, so a tear-off like tearDown(events.clear) counts too.
     final isTearDown = function == 'tearDown' || function == 'addTearDown';
@@ -334,7 +386,7 @@ class _Usages extends RecursiveAstVisitor<void> {
   void visitMethodInvocation(MethodInvocation node) {
     final method = node.methodName.name;
     final variable = _variable(node.realTarget);
-    if (variable != null && _mutatingMethods.contains(method)) {
+    if (variable != null && _mutatingMethods.contains(method) && !_isValueUsed(node)) {
       _mutated(variable, node, method: method);
     }
     // Registered inside a test, but runs after it like tearDown.
@@ -345,6 +397,17 @@ class _Usages extends RecursiveAstVisitor<void> {
     }
     super.visitMethodInvocation(node);
   }
+}
+
+/// Whether the result of [call] goes somewhere, like `time.add(duration)` of
+/// an immutable value, which returns a new one. A call that changes its
+/// target stands alone.
+bool _isValueUsed(MethodInvocation call) {
+  final parent = call.parent;
+  return parent is ArgumentList ||
+      (parent is Argument && parent is! Expression) ||
+      parent is VariableDeclaration ||
+      (parent is AssignmentExpression && parent.rightHandSide == call);
 }
 
 /// The object an assignment like `list[0] = x` or `user.name = x` changes.
