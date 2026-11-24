@@ -3222,7 +3222,15 @@ class _Worker {
     final message = line.substring(start + _protocolPrefix.length);
     final space = message.indexOf(' ');
     final type = message.substring(0, space);
-    final payload = jsonDecode(message.substring(space + 1));
+    final dynamic payload;
+    try {
+      payload = jsonDecode(message.substring(space + 1));
+    } on FormatException {
+      // The worker was stopped while it wrote the line, like a worker that
+      // still declared its tests when the others had run them all.
+      _log.writeln('Cut off: ${line.length > 200 ? line.substring(0, 200) : line}');
+      return;
+    }
     switch (type) {
       case 'READY':
         final map = payload as Map;
