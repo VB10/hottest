@@ -25,29 +25,28 @@ It runs the same tests as `flutter test`, with the same outcome, on the suites o
 
 ## Usage
 
-Run it from the root of the Flutter project.
-The project needs no dependency on this package: the worker is copied next to the generated entrypoint and compiled with the project's packages.
-
-`bin/shuttle` starts shuttle as a native executable in `~/.cache/shuttle`, compiled with the `dart` on the `PATH` again after every change to shuttle or to that SDK.
-It starts in milliseconds, so a small package finishes before `dart test` has loaded.
-Link it into the `PATH`, for example `ln -s path/to/shuttle/bin/shuttle ~/.local/bin/shuttle`.
-A project on a newer Dart than that `dart` relaunches shuttle as a native executable of that Dart.
-`bin/launch.dart` starts it from a kernel snapshot instead, a few hundred milliseconds slower.
-Starting `bin/shuttle.dart` from source compiles it each time, which takes seconds.
+Install it once, then run it from the root of a Flutter or Dart project:
 
 ```bash
-dart pub get --directory=path/to/shuttle
-path/to/shuttle/bin/shuttle                                            # starts in milliseconds, takes the same flags
-dart path/to/shuttle/bin/shuttle.dart                                  # all tests in test/
-dart path/to/shuttle/bin/shuttle.dart --name="navigates"               # tests whose name contains it
-dart path/to/shuttle/bin/shuttle.dart --watch --name="navigates"
-dart path/to/shuttle/bin/shuttle.dart --check-static-state             # audit shared state
-dart path/to/shuttle/bin/shuttle.dart --exclude=test/a_test.dart       # leave out files
-dart path/to/shuttle/bin/shuttle.dart test/widgets test/a_test.dart     # only these files and directories
-dart path/to/shuttle/bin/shuttle.dart --isolate-files                  # a fresh worker per file
-dart path/to/shuttle/bin/shuttle.dart --flutter-command="puro flutter" # another SDK
-dart path/to/shuttle/bin/shuttle.dart --dart-define=FLAVOR=dev         # like flutter test
+dart pub global activate shuttle
+shuttle                                   # all tests in test/
+shuttle --name="navigates"                # tests whose name contains it
+shuttle --watch --name="navigates"
+shuttle --check-static-state              # audit shared state
+shuttle --exclude=test/a_test.dart        # leave out files
+shuttle test/widgets test/a_test.dart     # only these files and directories
+shuttle --isolate-files                   # a fresh worker per file
+shuttle --flutter-command="puro flutter"  # another SDK
+shuttle --dart-define=FLAVOR=dev          # like flutter test
 ```
+
+The project needs no dependency on shuttle: the worker is copied next to the generated entrypoint and compiled with the project's packages.
+To pin its version for a team or CI, add it as a dev dependency with `dart pub add dev:shuttle` and run it with `dart run shuttle`.
+
+From a checkout of this repository, `bin/shuttle` starts shuttle as a native executable in `~/.cache/shuttle`, compiled with the `dart` on the `PATH` again after every change to shuttle or to that SDK.
+It starts in milliseconds, so a small package finishes before `dart test` has loaded.
+Link it into the `PATH`, for example `ln -s path/to/shuttle/bin/shuttle ~/.local/bin/shuttle`, after `dart pub get --directory=path/to/shuttle`.
+A project on a newer Dart than that `dart` relaunches shuttle as a native executable of that Dart.
 
 `shuttle --help` lists all options.
 It finds the project's packages in `.dart_tool/package_config.json` here or in a parent folder, so packages of a pub workspace work too.
@@ -75,14 +74,14 @@ The runner bundles the assets into `build/unit_test_assets` with a trivial `flut
 In `--watch`, a changed asset restarts compiler and workers, which rebundles it.
 
 It finds `flutter_tester` for macOS, Linux and Windows hosts.
-Linux and Windows are not tested yet.
+It runs on macOS and Linux, Windows is not tested yet.
 
 ## CI
 
 The flags follow `flutter test` and `dart test`:
 
 ```bash
-dart path/to/shuttle/bin/shuttle.dart \
+shuttle \
   --total-shards=4 --shard-index=0 \
   --test-randomize-ordering-seed=random \
   --file-reporter=json:build/reports/tests.json \
