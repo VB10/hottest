@@ -2085,7 +2085,8 @@ List<String> _compileFlags(_Sdk sdk, _Options options) {
     ] else ...[
       '--sdk-root',
       '${sdk.dartSdk}/lib/_internal/',
-      '--platform=${sdk.vmPlatform}',
+      // A URI, the compiler takes the drive of a Windows path for a scheme.
+      '--platform=${Uri.file(sdk.vmPlatform)}',
       '--target=vm',
     ],
     '-Ddart.vm.profile=false',
