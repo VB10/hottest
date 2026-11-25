@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - run: dart pub get
+      - run: dart format --output=none --set-exit-if-changed bin lib test
+      - run: dart analyze --fatal-infos bin lib test
+      - name: pana
+        run: |
+          dart pub global activate pana
+          dart pub global run pana --exit-code-threshold 0 .
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, macos-latest, windows-latest ]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: shuttle
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Unit tests
+        working-directory: shuttle
+        run: |
+          dart pub get
+          dart test
+
+      - name: Run a Flutter app's tests
+        run: |
+          flutter create --no-pub app
+          cd app
+          flutter pub get
+          dart ../shuttle/bin/shuttle.dart
+          # Compiled, the second run starts from the cached kernel.
+          dart ../shuttle/bin/shuttle.dart
+
+      - name: Run a Dart package's tests
+        run: |
+          dart create --no-pub --template=package package
+          cd package
+          dart pub get
+          dart ../shuttle/bin/shuttle.dart
