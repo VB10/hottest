@@ -1306,7 +1306,7 @@ final Map<String, String>? _testConfigEnvironment = () {
 /// The test files to run, relative to the project.
 List<String> _testFiles(_Options options) {
   final files = <String>{};
-  for (final path in options.paths) {
+  for (final path in options.paths.map(_slashes)) {
     final normalized = path.endsWith('/') ? path.substring(0, path.length - 1) : path;
     if (!normalized.startsWith('test/') && normalized != 'test') {
       throw _UsageException('$path is not in test/');
@@ -1321,12 +1321,19 @@ List<String> _testFiles(_Options options) {
     files.addAll(
       Directory(
         normalized,
-      ).listSync(recursive: true).whereType<File>().map((f) => f.path).where((p) => p.endsWith('_test.dart')),
+      ).listSync(recursive: true).whereType<File>().map((f) => _slashes(f.path)).where((p) => p.endsWith('_test.dart')),
     );
   }
-  return files.difference(options.excludes).where((file) => runsOnThisVm(File(file).readAsStringSync())).toList()
+  return files
+      .difference(options.excludes.map(_slashes).toSet())
+      .where((file) => runsOnThisVm(File(file).readAsStringSync()))
+      .toList()
     ..sort();
 }
+
+/// [path] with the slashes of a URI on Windows: the test files are named,
+/// imported and reported by it, and a backslash in a Dart string escapes.
+String _slashes(String path) => Platform.isWindows ? path.replaceAll(r'\', '/') : path;
 
 /// Writes the entrypoint that imports [testFiles], next to the worker.
 ///
