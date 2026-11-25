@@ -28,6 +28,7 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:ffi' show Abi;
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 
 import 'package:shuttle/src/coverage.dart';
@@ -61,12 +62,18 @@ const _ignoreFile = 'test/static_state_ignore.txt';
 /// The package config, here or at the root of a pub workspace.
 final String _packageConfigPath = _findUp('.dart_tool/package_config.json');
 
-/// The sources of shuttle, which a snapshot or native executable runs apart
-/// from, so its launcher says where they are.
 /// Where workers write their CPU samples, see [CpuProfiler].
 final String? _profileDir = Platform.environment['SHUTTLE_PROFILE'];
 
-final String shuttleRoot = Platform.environment['SHUTTLE_ROOT'] ?? File.fromUri(Platform.script).parent.parent.path;
+/// The sources of shuttle, which a snapshot or native executable runs apart
+/// from, so its launcher says where they are. `dart pub global run` and
+/// `dart run` start a snapshot elsewhere, their package config knows them.
+final String shuttleRoot =
+    Platform.environment['SHUTTLE_ROOT'] ??
+    switch (Isolate.resolvePackageUriSync(Uri.parse('package:shuttle/'))) {
+      final lib? => Directory.fromUri(lib).parent.path,
+      null => File.fromUri(Platform.script).parent.parent.path,
+    };
 
 /// The directory the compiler knows the project's files relative to.
 final VirtualRoot _virtualRoot = () {
