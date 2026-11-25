@@ -74,7 +74,7 @@ The runner bundles the assets into `build/unit_test_assets` with a trivial `flut
 In `--watch`, a changed asset restarts compiler and workers, which rebundles it.
 
 It finds `flutter_tester` for macOS, Linux and Windows hosts.
-It runs on macOS and Linux, Windows is not tested yet.
+CI runs it on macOS, Linux and Windows.
 
 ## CI
 
