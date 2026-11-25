@@ -9,7 +9,7 @@ void main() {
         packageConfig: '.dart_tool/package_config.json',
         packageRootUris: ['../', 'file:///home/.pub-cache/hosted/pub.dev/clock-1.1.3'],
       );
-      expect(root.path, '/work/app');
+      expect(_posix(root.path), '/work/app');
     });
 
     test('a project with a path dependency next to it holds both', () {
@@ -18,7 +18,7 @@ void main() {
         packageConfig: '.dart_tool/package_config.json',
         packageRootUris: ['../', '../../ui', '../../packages/api/'],
       );
-      expect(root.path, '/work/repo');
+      expect(_posix(root.path), '/work/repo');
     });
 
     test('a package of a workspace is the workspace', () {
@@ -27,7 +27,7 @@ void main() {
         packageConfig: '/work/repo/.dart_tool/package_config.json',
         packageRootUris: ['../packages/app', '../packages/core'],
       );
-      expect(root.path, '/work/repo');
+      expect(_posix(root.path), '/work/repo');
     });
 
     test('an absolute path dependency does not raise it', () {
@@ -36,7 +36,7 @@ void main() {
         packageConfig: '.dart_tool/package_config.json',
         packageRootUris: ['../', '/elsewhere/spot'],
       );
-      expect(root.path, '/work/app');
+      expect(_posix(root.path), '/work/app');
     });
   });
 
@@ -69,3 +69,7 @@ void main() {
     );
   });
 }
+
+/// The roots are found with the separators of the host, the paths above are
+/// written with slashes.
+String _posix(String path) => path.replaceAll(r'\', '/');
