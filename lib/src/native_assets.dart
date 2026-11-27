@@ -25,6 +25,11 @@ Future<bool> buildNativeAssets({
   required File nativeAssetsFile,
 }) async {
   final packageConfigUri = File(packageConfigPath).absolute.uri;
+  // The runner finds the hooks through the package graph, which pub of
+  // Dart 3.6 and older does not write.
+  if (!File.fromUri(packageConfigUri.resolve('package_graph.json')).existsSync()) {
+    return false;
+  }
   final packageConfig = await loadPackageConfigUri(packageConfigUri);
   final output = StringBuffer();
   final logger = Logger.detached('hottest native assets')

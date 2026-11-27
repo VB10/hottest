@@ -60,3 +60,28 @@ jobs:
           cd package
           dart pub get
           dart ../hottest/bin/hottest.dart
+
+  # The oldest Flutter that hottest runs the tests of, see the README. hottest
+  # itself runs on the newest Dart.
+  oldest-flutter:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: hottest
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.19.0
+      - run: |
+          flutter create --no-pub app
+          cd app
+          flutter pub get
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Run a Flutter 3.19 app's tests
+        working-directory: app
+        run: |
+          (cd ../hottest && dart pub get)
+          dart ../hottest/bin/hottest.dart

@@ -203,7 +203,12 @@ Future<void> main(List<String> args) async {
       return;
     }
     _args = args;
-    final relaunched = await _relaunchOnNewerDart(_Sdk.locate(options.sdk), args);
+    final sdk = _Sdk.locate(options.sdk);
+    // Dart 3.0 and older ship only the JIT snapshot of the compiler.
+    if (!File(sdk.frontendServer).existsSync()) {
+      throw _UsageException('hottest needs Dart 3.3 or Flutter 3.19 or newer, the SDK has no ${sdk.frontendServer}');
+    }
+    final relaunched = await _relaunchOnNewerDart(sdk, args);
     if (relaunched != null) {
       exit(relaunched);
     }
@@ -1234,6 +1239,12 @@ class _Sdk {
     }
     final config = jsonDecode(file.readAsStringSync()) as Map;
     final packages = (config['packages'] as List).cast<Map>();
+    // Pub of Flutter 3.19 and older records no flutterRoot, the flutter
+    // package then tells, it sits in packages/flutter of the SDK.
+    final flutterPackage = packages.where((it) => it['name'] == 'flutter').firstOrNull;
+    final flutterRoot =
+        config['flutterRoot'] as String? ??
+        (flutterPackage == null ? null : file.absolute.uri.resolve('${flutterPackage['rootUri']}/../../').toString());
     final graphFile = File('${file.parent.path}/package_graph.json');
     final bool isFlutterProject;
     if (graphFile.existsSync()) {
@@ -1251,9 +1262,8 @@ class _Sdk {
       }
       // The packages are resolved for the SDK pub get ran with, another
       // Flutter fails to compile them with errors far from the cause.
-      final resolvedWith = config['flutterRoot'] as String?;
-      if (resolvedWith != null) {
-        final resolvedRoot = Directory(Uri.parse(resolvedWith).toFilePath()).resolveSymbolicLinksSync();
+      if (flutterRoot != null) {
+        final resolvedRoot = Directory(Uri.parse(flutterRoot).toFilePath()).resolveSymbolicLinksSync();
         if (resolvedRoot != Directory(sdk.flutterRoot!).resolveSymbolicLinksSync()) {
           throw _UsageException(
             '--${requested.flag}=${requested.value} is the Flutter SDK at ${sdk.flutterRoot}, '
@@ -1269,7 +1279,6 @@ class _Sdk {
         Platform.environment['HOTTEST_DART_SDK'] ?? File(Platform.resolvedExecutable).parent.parent.path,
       );
     }
-    final flutterRoot = config['flutterRoot'] as String?;
     if (flutterRoot != null) {
       final root = _withoutSlash(Uri.parse(flutterRoot).toFilePath());
       _checkResolvedWith(config, root);

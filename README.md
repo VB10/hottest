@@ -198,6 +198,8 @@ Because workers reuse isolates across tests, state a test leaks into globals or 
 - **Audit your suite:** `hottest --check-static-state` scans for mutated static fields and shared test variables across the whole suite.
 - **Escape hatch:** `hottest --isolate-files` gives every file a fresh worker like `flutter test` while still keeping `hottest`'s kernel caches and warm startup.
 - **Compatibility:** supports `flutter_test_config.dart`, golden comparisons, `@TestOn`/`@Timeout`/`@Skip`/`@Tags`, `dart_test.yaml`, pub workspaces, multiple custom test bindings, and macOS, Linux, and Windows.
+- **Supported projects:** Flutter 3.19 / Dart 3.3 and newer.
+  `hottest` itself runs on Dart 3.12 or newer and compiles each project with the SDK its `pub get` ran with.
 
 ---
 
