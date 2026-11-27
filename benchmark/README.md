@@ -12,6 +12,21 @@ dart benchmark/run.dart --flutter-root=<flutter sdk> [--fixtures=go_router,bloc]
 The `flutter` fixture is the framework's own suite, `packages/flutter/test` of the SDK, at the SDK's commit.
 `run.dart` writes `benchmark/results/<time>/results.json` with every sample, the machine, the SDK version and the hottest commit, and the full output of every run to `logs/`.
 
+### Top pub.dev packages
+
+[top_packages.json](top_packages.json) holds the 100 most liked packages on pub.dev that have tests this setup can run, 86 of them, at the commit measured on 2026-11-27.
+Packages of one repository share a checkout.
+The same scripts run them, under the same rules:
+
+```bash
+dart benchmark/prepare.dart --flutter-root=<flutter sdk> --fixtures-file=top_packages.json
+dart benchmark/run.dart --flutter-root=<flutter sdk> --fixtures-file=top_packages.json --scenarios=warm,cold --runs=3
+```
+
+Left out are the packages that live in the Dart SDK repository (vm_service, analyzer, meta, frontend_server_client, dds, dds_service_extensions), the ones without tests (web, json_annotation, lints, flutter_lints, node_preamble), and win32, jni and devtools_shared, whose tests need setup a Mac lacks.
+Some tests need more on the machine: the `test` package Node and Chrome, `sse` and `webdriver` chromedriver.
+Without them both runners fail those tests, and the comparison still holds when they fail the same ones.
+
 ## Rules
 
 - **Same SDK.** Both runners use the Flutter SDK given with `--flutter-root`, also for `pub get`.
@@ -34,7 +49,7 @@ The `flutter` fixture is the framework's own suite, `packages/flutter/test` of t
 | --- | --- | --- |
 | `warm` | nothing changed since the last run | rerunning the suite, as before a commit |
 | `edit` | a new function appended to a library file of the package | the edit-and-test loop |
-| `cold` | `build/`, `.dart_tool/flutter_build` and hottest's cache deleted | a first run on a fresh CI machine without a cache |
+| `cold` | `build/`, `.dart_tool/flutter_build` and hottest's compile caches deleted, not the executable `bin/hottest` compiles of itself | a first run on a fresh CI machine without a cache |
 | `watch` | the same edit, then `flutter test <file>`, against a running `hottest --watch <file>` measured from the save to the result | the loop while working on one test |
 
 `flutter test` has no watch mode, so `watch` compares against what a developer runs instead.

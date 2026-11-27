@@ -2,7 +2,8 @@
 // fixtures.json. See benchmark/README.md for the rules this script follows.
 //
 //   dart benchmark/run.dart --flutter-root=<sdk> [--fixtures=a,b] \
-//     [--scenarios=warm,edit,cold,watch] [--runs=5] [--concurrency=8]
+//     [--scenarios=warm,edit,cold,watch] [--runs=5] [--concurrency=8] \
+//     [--fixtures-file=top_packages.json]
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -40,7 +41,8 @@ Future<void> main(List<String> arguments) async {
   _concurrency = int.parse(args['concurrency'] ?? '8');
   final runs = int.parse(args['runs'] ?? '5');
   final fixturesDir = Directory(args['fixtures-dir'] ?? '${_benchmarkDir.path}/.fixtures').absolute.path;
-  final all = jsonDecode(File('${_benchmarkDir.path}/fixtures.json').readAsStringSync()) as Map<String, dynamic>;
+  final fixturesFile = fixturesFileOf(args['fixtures-file']);
+  final all = jsonDecode(fixturesFile.readAsStringSync()) as Map<String, dynamic>;
   final names = args['fixtures']?.split(',') ?? all.keys.toList();
   final scenarios = args['scenarios']?.split(',') ?? ['warm', 'edit', 'cold', 'watch'];
 
@@ -64,6 +66,7 @@ Future<void> main(List<String> arguments) async {
     'flutter': await _capture(['$_flutterRoot/bin/flutter', '--version', '--machine']),
     'hottest_commit': await _capture(['git', '-C', _benchmarkDir.parent.path, 'rev-parse', 'HEAD']),
     'hottest_dirty': (await _capture(['git', '-C', _benchmarkDir.parent.path, 'status', '--porcelain'])).isNotEmpty,
+    'fixtures_file': fixturesFile.uri.pathSegments.last,
     'concurrency': _concurrency,
     'runs': runs,
     'fixtures': <String, dynamic>{},
@@ -73,7 +76,7 @@ Future<void> main(List<String> arguments) async {
 
   for (final name in names) {
     final fixture = all[name] as Map<String, dynamic>? ?? _fail('unknown fixture $name');
-    final base = fixture['sdk'] == true ? _flutterRoot : '$fixturesDir/$name';
+    final base = fixture['sdk'] == true ? _flutterRoot : '$fixturesDir/${fixture['checkout'] ?? name}';
     final root = '$base/${fixture['path']}';
     // A pub workspace member, like the framework, finds its config in the workspace root.
     if (!File('$root/.dart_tool/package_config.json').existsSync() &&
@@ -95,8 +98,10 @@ Future<void> main(List<String> arguments) async {
       '--allow-network',
       if (isDart) '--dart-binary=$_flutterRoot/bin/dart',
     ];
-    final edit = File('$root/${fixture['edit']}');
-    final original = edit.readAsBytesSync();
+    // A fixture without a file to edit has no edit and watch scenarios.
+    final editPath = fixture['edit'] as String?;
+    final edit = editPath == null ? null : File('$root/$editPath');
+    final original = edit?.readAsBytesSync();
     final out = <String, dynamic>{
       'root': root,
       'commit': await _capture(['git', '-C', root, 'rev-parse', 'HEAD']),
@@ -104,7 +109,12 @@ Future<void> main(List<String> arguments) async {
     (results['fixtures'] as Map<String, dynamic>)[name] = out;
     var editCount = 0;
     void editSource() =>
-        edit.writeAsBytesSync([...original, ...utf8.encode('\nint benchmarkEdit${++editCount}() => $editCount;\n')]);
+        edit!.writeAsBytesSync([...original!, ...utf8.encode('\nint benchmarkEdit${++editCount}() => $editCount;\n')]);
+    void restoreSource() {
+      if (edit != null) {
+        edit.writeAsBytesSync(original!);
+      }
+    }
 
     GoldPatch? goldPatch;
     StreamSubscription<ProcessSignal>? interrupted;
@@ -115,7 +125,7 @@ Future<void> main(List<String> arguments) async {
       goldPatch = GoldPatch.apply(_flutterRoot);
       interrupted = ProcessSignal.sigint.watch().listen((_) {
         goldPatch?.restore();
-        edit.writeAsBytesSync(original);
+        restoreSource();
         exit(130);
       });
     }
@@ -134,20 +144,29 @@ Future<void> main(List<String> arguments) async {
           case 'warm':
             break;
           case 'edit':
+            if (edit == null) {
+              continue;
+            }
             prepare = () async => editSource();
           case 'cold':
             prepare = () async {
-              for (final path in ['$root/build', '$root/.dart_tool/flutter_build', cacheHome.path]) {
+              // hottest's compile caches, but not native/, the executable
+              // bin/hottest compiles of itself: an installed hottest has none.
+              for (final path in [
+                '$root/build',
+                '$root/.dart_tool/flutter_build',
+                '${cacheHome.path}/hottest/kernel',
+                '${cacheHome.path}/hottest/packages',
+              ]) {
                 final dir = Directory(path);
                 if (dir.existsSync()) {
                   dir.deleteSync(recursive: true);
                 }
               }
-              cacheHome.createSync();
             };
           case 'watch':
             final watch = fixture['watch'] as String?;
-            if (watch == null) {
+            if (watch == null || edit == null) {
               continue;
             }
             out['watch'] = await _watch(name, root, official, hottest, watch, editSource, runs);
@@ -160,7 +179,7 @@ Future<void> main(List<String> arguments) async {
         save();
       }
     } finally {
-      edit.writeAsBytesSync(original);
+      restoreSource();
       goldPatch?.restore();
       await interrupted?.cancel();
       final gold = _gold;
@@ -405,6 +424,15 @@ void _printTable(Map<String, dynamic> results) {
       );
     }
   }
+}
+
+/// fixtures.json, or another fixtures file, as a path or a name in benchmark/.
+File fixturesFileOf(String? argument) {
+  if (argument == null) {
+    return File('${_benchmarkDir.path}/fixtures.json');
+  }
+  final file = File(argument);
+  return file.existsSync() ? file.absolute : File('${_benchmarkDir.path}/$argument');
 }
 
 Future<Map<String, dynamic>> _machine() async {

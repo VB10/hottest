@@ -1,0 +1,682 @@
+{
+  "archive": {
+    "rank": 3,
+    "url": "https://github.com/brendan-duncan/archive",
+    "sha": "e97951d48d2d19309be87b17d4ef4d2d74994d7d",
+    "checkout": "brendan-duncan_archive",
+    "path": ".",
+    "dart": true
+  },
+  "crypto": {
+    "rank": 4,
+    "url": "https://github.com/dart-lang/core",
+    "sha": "0762ac318188cf0ade513d1c62b02b72b45f6b33",
+    "checkout": "dart-lang_core",
+    "path": "pkgs/crypto",
+    "dart": true
+  },
+  "yaml": {
+    "rank": 5,
+    "url": "https://github.com/dart-lang/tools",
+    "sha": "ac31e672c5478eb0baf92e2c5b445aa80ba1ad69",
+    "checkout": "dart-lang_tools",
+    "path": "pkgs/yaml",
+    "dart": true
+  },
+  "pub_semver": {
+    "rank": 7,
+    "url": "https://github.com/dart-lang/tools",
+    "sha": "ac31e672c5478eb0baf92e2c5b445aa80ba1ad69",
+    "checkout": "dart-lang_tools",
+    "path": "pkgs/pub_semver",
+    "dart": true
+  },
+  "mime": {
+    "rank": 8,
+    "url": "https://github.com/dart-lang/tools",
+    "sha": "ac31e672c5478eb0baf92e2c5b445aa80ba1ad69",
+    "checkout": "dart-lang_tools",
+    "path": "pkgs/mime",
+    "dart": true
+  },
+  "uuid": {
+    "rank": 9,
+    "url": "https://github.com/Daegalus/dart-uuid",
+    "sha": "bf552fbad09f15217e098a8082b86bb36c90fe0f",
+    "checkout": "Daegalus_dart-uuid",
+    "path": ".",
+    "dart": true
+  },
+  "stack_trace": {
+    "rank": 10,
+    "url": "https://github.com/dart-lang/tools",
+    "sha": "ac31e672c5478eb0baf92e2c5b445aa80ba1ad69",
+    "checkout": "dart-lang_tools",
+    "path": "pkgs/stack_trace",
+    "dart": true
+  },
+  "xml": {
+    "rank": 11,
+    "url": "https://github.com/renggli/dart-xml",
+    "sha": "07f5ea6d6768287f9457045940154e70de4ca4f6",
+    "checkout": "renggli_dart-xml",
+    "path": ".",
+    "dart": true
+  },
+  "package_config": {
+    "rank": 12,
+    "url": "https://github.com/dart-lang/tools",
+    "sha": "ac31e672c5478eb0baf92e2c5b445aa80ba1ad69",
+    "checkout": "dart-lang_tools",
+    "path": "pkgs/package_config",
+    "dart": true
+  },
+  "glob": {
+    "rank": 13,
+    "url": "https://github.com/dart-lang/tools",
+    "sha": "ac31e672c5478eb0baf92e2c5b445aa80ba1ad69",
+    "checkout": "dart-lang_tools",
+    "path": "pkgs/glob",
+    "dart": true
+  },
+  "pool": {
+    "rank": 14,
+    "url": "https://github.com/dart-lang/tools",
+    "sha": "ac31e672c5478eb0baf92e2c5b445aa80ba1ad69",
+    "checkout": "dart-lang_tools",
+    "path": "pkgs/pool",
+    "dart": true
+  },
+  "petitparser": {
+    "rank": 16,
+    "url": "https://github.com/petitparser/dart-petitparser",
+    "sha": "0b798c8d043601f1f84f327a091de985bfc7b2ba",
+    "checkout": "petitparser_dart-petitparser",
+    "path": ".",
+    "dart": true
+  },
+  "io": {
+    "rank": 17,
+    "url": "https://github.com/dart-lang/tools",
+    "sha": "ac31e672c5478eb0baf92e2c5b445aa80ba1ad69",
+    "checkout": "dart-lang_tools",
+    "path": "pkgs/io",
+    "dart": true
+  },
+  "dart_style": {
+    "rank": 18,
+    "url": "https://github.com/dart-lang/dart_style",
+    "sha": "d79f8e82a2fcc6dcf61897def8922376c60bb549",
+    "checkout": "dart-lang_dart_style",
+    "path": ".",
+    "dart": true
+  },
+  "built_value": {
+    "rank": 19,
+    "url": "https://github.com/dart-lang/build",
+    "sha": "001c3beb16b52bd65f8f6bb9a4771069fc3a97fb",
+    "checkout": "dart-lang_build",
+    "path": "built_types/built_value",
+    "dart": true
+  },
+  "platform": {
+    "rank": 20,
+    "url": "https://github.com/dart-lang/core",
+    "sha": "0762ac318188cf0ade513d1c62b02b72b45f6b33",
+    "checkout": "dart-lang_core",
+    "path": "pkgs/platform",
+    "dart": true
+  },
+  "clock": {
+    "rank": 21,
+    "url": "https://github.com/dart-lang/tools",
+    "sha": "ac31e672c5478eb0baf92e2c5b445aa80ba1ad69",
+    "checkout": "dart-lang_tools",
+    "path": "pkgs/clock",
+    "dart": true
+  },
+  "pubspec_parse": {
+    "rank": 22,
+    "url": "https://github.com/dart-lang/tools",
+    "sha": "ac31e672c5478eb0baf92e2c5b445aa80ba1ad69",
+    "checkout": "dart-lang_tools",
+    "path": "pkgs/pubspec_parse",
+    "dart": true
+  },
+  "coverage": {
+    "rank": 23,
+    "url": "https://github.com/dart-lang/tools",
+    "sha": "ac31e672c5478eb0baf92e2c5b445aa80ba1ad69",
+    "checkout": "dart-lang_tools",
+    "path": "pkgs/coverage",
+    "dart": true
+  },
+  "async": {
+    "rank": 24,
+    "url": "https://github.com/dart-lang/core",
+    "sha": "0762ac318188cf0ade513d1c62b02b72b45f6b33",
+    "checkout": "dart-lang_core",
+    "path": "pkgs/async",
+    "dart": true
+  },
+  "source_span": {
+    "rank": 25,
+    "url": "https://github.com/dart-lang/tools",
+    "sha": "ac31e672c5478eb0baf92e2c5b445aa80ba1ad69",
+    "checkout": "dart-lang_tools",
+    "path": "pkgs/source_span",
+    "dart": true
+  },
+  "test_api": {
+    "rank": 26,
+    "url": "https://github.com/dart-lang/test",
+    "sha": "2e516e906babd2e41a481713d07c5135c47cc5ab",
+    "checkout": "dart-lang_test",
+    "path": "pkgs/test_api",
+    "dart": true
+  },
+  "shelf": {
+    "rank": 27,
+    "url": "https://github.com/dart-lang/shelf",
+    "sha": "2856b69e67726aa646dc786fa3d6d6dbf42877f4",
+    "checkout": "dart-lang_shelf",
+    "path": "pkgs/shelf",
+    "dart": true
+  },
+  "code_assets": {
+    "rank": 28,
+    "url": "https://github.com/dart-lang/native",
+    "sha": "015b5511cb19cfb9d60045088bd0dcbb52b38fd1",
+    "checkout": "dart-lang_native",
+    "path": "pkgs/code_assets",
+    "dart": true
+  },
+  "http_multi_server": {
+    "rank": 29,
+    "url": "https://github.com/dart-lang/http",
+    "sha": "f6fdb8c8857cee1f1cea2f1a0a5b6e1d7f116bae",
+    "checkout": "dart-lang_http",
+    "path": "pkgs/http_multi_server",
+    "dart": true
+  },
+  "hooks": {
+    "rank": 30,
+    "url": "https://github.com/dart-lang/native",
+    "sha": "015b5511cb19cfb9d60045088bd0dcbb52b38fd1",
+    "checkout": "dart-lang_native",
+    "path": "pkgs/hooks",
+    "dart": true
+  },
+  "ffi": {
+    "rank": 31,
+    "url": "https://github.com/dart-lang/native",
+    "sha": "015b5511cb19cfb9d60045088bd0dcbb52b38fd1",
+    "checkout": "dart-lang_native",
+    "path": "pkgs/ffi",
+    "dart": true
+  },
+  "source_maps": {
+    "rank": 33,
+    "url": "https://github.com/dart-lang/tools",
+    "sha": "ac31e672c5478eb0baf92e2c5b445aa80ba1ad69",
+    "checkout": "dart-lang_tools",
+    "path": "pkgs/source_maps",
+    "dart": true
+  },
+  "watcher": {
+    "rank": 34,
+    "url": "https://github.com/dart-lang/tools",
+    "sha": "ac31e672c5478eb0baf92e2c5b445aa80ba1ad69",
+    "checkout": "dart-lang_tools",
+    "path": "pkgs/watcher",
+    "dart": true
+  },
+  "process": {
+    "rank": 35,
+    "url": "https://github.com/dart-lang/tools",
+    "sha": "ac31e672c5478eb0baf92e2c5b445aa80ba1ad69",
+    "checkout": "dart-lang_tools",
+    "path": "pkgs/process",
+    "dart": true
+  },
+  "test": {
+    "rank": 36,
+    "url": "https://github.com/dart-lang/test",
+    "sha": "2e516e906babd2e41a481713d07c5135c47cc5ab",
+    "checkout": "dart-lang_test",
+    "path": "pkgs/test",
+    "dart": true
+  },
+  "http": {
+    "rank": 37,
+    "url": "https://github.com/dart-lang/http",
+    "sha": "f6fdb8c8857cee1f1cea2f1a0a5b6e1d7f116bae",
+    "checkout": "dart-lang_http",
+    "path": "pkgs/http",
+    "dart": true
+  },
+  "shelf_static": {
+    "rank": 39,
+    "url": "https://github.com/dart-lang/shelf",
+    "sha": "2856b69e67726aa646dc786fa3d6d6dbf42877f4",
+    "checkout": "dart-lang_shelf",
+    "path": "pkgs/shelf_static",
+    "dart": true
+  },
+  "html": {
+    "rank": 40,
+    "url": "https://github.com/dart-lang/tools",
+    "sha": "ac31e672c5478eb0baf92e2c5b445aa80ba1ad69",
+    "checkout": "dart-lang_tools",
+    "path": "pkgs/html",
+    "dart": true
+  },
+  "matcher": {
+    "rank": 41,
+    "url": "https://github.com/dart-lang/test",
+    "sha": "2e516e906babd2e41a481713d07c5135c47cc5ab",
+    "checkout": "dart-lang_test",
+    "path": "pkgs/matcher",
+    "dart": true
+  },
+  "args": {
+    "rank": 42,
+    "url": "https://github.com/dart-lang/core",
+    "sha": "0762ac318188cf0ade513d1c62b02b72b45f6b33",
+    "checkout": "dart-lang_core",
+    "path": "pkgs/args",
+    "dart": true
+  },
+  "shelf_web_socket": {
+    "rank": 43,
+    "url": "https://github.com/dart-lang/shelf",
+    "sha": "2856b69e67726aa646dc786fa3d6d6dbf42877f4",
+    "checkout": "dart-lang_shelf",
+    "path": "pkgs/shelf_web_socket",
+    "dart": true
+  },
+  "string_scanner": {
+    "rank": 44,
+    "url": "https://github.com/dart-lang/tools",
+    "sha": "ac31e672c5478eb0baf92e2c5b445aa80ba1ad69",
+    "checkout": "dart-lang_tools",
+    "path": "pkgs/string_scanner",
+    "dart": true
+  },
+  "intl": {
+    "rank": 45,
+    "url": "https://github.com/dart-lang/i18n",
+    "sha": "bde721fe67be7cab4054227db858aac220bec305",
+    "checkout": "dart-lang_i18n",
+    "path": "pkgs/intl",
+    "dart": true
+  },
+  "term_glyph": {
+    "rank": 46,
+    "url": "https://github.com/dart-lang/tools",
+    "sha": "ac31e672c5478eb0baf92e2c5b445aa80ba1ad69",
+    "checkout": "dart-lang_tools",
+    "path": "pkgs/term_glyph",
+    "dart": true
+  },
+  "typed_data": {
+    "rank": 47,
+    "url": "https://github.com/dart-lang/core",
+    "sha": "0762ac318188cf0ade513d1c62b02b72b45f6b33",
+    "checkout": "dart-lang_core",
+    "path": "pkgs/typed_data",
+    "dart": true
+  },
+  "http_parser": {
+    "rank": 48,
+    "url": "https://github.com/dart-lang/http",
+    "sha": "f6fdb8c8857cee1f1cea2f1a0a5b6e1d7f116bae",
+    "checkout": "dart-lang_http",
+    "path": "pkgs/http_parser",
+    "dart": true
+  },
+  "file": {
+    "rank": 49,
+    "url": "https://github.com/dart-lang/tools",
+    "sha": "ac31e672c5478eb0baf92e2c5b445aa80ba1ad69",
+    "checkout": "dart-lang_tools",
+    "path": "pkgs/file",
+    "dart": true
+  },
+  "code_builder": {
+    "rank": 50,
+    "url": "https://github.com/dart-lang/tools",
+    "sha": "ac31e672c5478eb0baf92e2c5b445aa80ba1ad69",
+    "checkout": "dart-lang_tools",
+    "path": "pkgs/code_builder",
+    "dart": true
+  },
+  "vector_math": {
+    "rank": 51,
+    "url": "https://github.com/flutter/core-packages",
+    "sha": "c47c0c6499719ad1021775891ae3e534da0f2a72",
+    "checkout": "flutter_core-packages",
+    "path": "packages/vector_math",
+    "dart": true
+  },
+  "collection": {
+    "rank": 52,
+    "url": "https://github.com/dart-lang/core",
+    "sha": "0762ac318188cf0ade513d1c62b02b72b45f6b33",
+    "checkout": "dart-lang_core",
+    "path": "pkgs/collection",
+    "dart": true
+  },
+  "logging": {
+    "rank": 53,
+    "url": "https://github.com/dart-lang/core",
+    "sha": "0762ac318188cf0ade513d1c62b02b72b45f6b33",
+    "checkout": "dart-lang_core",
+    "path": "pkgs/logging",
+    "dart": true
+  },
+  "path": {
+    "rank": 54,
+    "url": "https://github.com/dart-lang/core",
+    "sha": "0762ac318188cf0ade513d1c62b02b72b45f6b33",
+    "checkout": "dart-lang_core",
+    "path": "pkgs/path",
+    "dart": true
+  },
+  "web_socket_channel": {
+    "rank": 56,
+    "url": "https://github.com/dart-lang/http",
+    "sha": "f6fdb8c8857cee1f1cea2f1a0a5b6e1d7f116bae",
+    "checkout": "dart-lang_http",
+    "path": "pkgs/web_socket_channel",
+    "dart": true
+  },
+  "built_collection": {
+    "rank": 57,
+    "url": "https://github.com/dart-lang/build",
+    "sha": "001c3beb16b52bd65f8f6bb9a4771069fc3a97fb",
+    "checkout": "dart-lang_build",
+    "path": "built_types/built_collection",
+    "dart": true
+  },
+  "boolean_selector": {
+    "rank": 58,
+    "url": "https://github.com/dart-lang/tools",
+    "sha": "ac31e672c5478eb0baf92e2c5b445aa80ba1ad69",
+    "checkout": "dart-lang_tools",
+    "path": "pkgs/boolean_selector",
+    "dart": true
+  },
+  "convert": {
+    "rank": 59,
+    "url": "https://github.com/dart-lang/core",
+    "sha": "0762ac318188cf0ade513d1c62b02b72b45f6b33",
+    "checkout": "dart-lang_core",
+    "path": "pkgs/convert",
+    "dart": true
+  },
+  "stream_channel": {
+    "rank": 60,
+    "url": "https://github.com/dart-lang/tools",
+    "sha": "ac31e672c5478eb0baf92e2c5b445aa80ba1ad69",
+    "checkout": "dart-lang_tools",
+    "path": "pkgs/stream_channel",
+    "dart": true
+  },
+  "mustache_template": {
+    "rank": 61,
+    "url": "https://github.com/flutter/core-packages",
+    "sha": "c47c0c6499719ad1021775891ae3e534da0f2a72",
+    "checkout": "flutter_core-packages",
+    "path": "third_party/packages/mustache_template",
+    "dart": true
+  },
+  "webdriver": {
+    "rank": 62,
+    "url": "https://github.com/google/webdriver.dart",
+    "sha": "8e5c611ea242efdc9f597a8a37c38a9c586120ee",
+    "checkout": "google_webdriver.dart",
+    "path": ".",
+    "dart": true
+  },
+  "web_socket": {
+    "rank": 63,
+    "url": "https://github.com/dart-lang/http",
+    "sha": "f6fdb8c8857cee1f1cea2f1a0a5b6e1d7f116bae",
+    "checkout": "dart-lang_http",
+    "path": "pkgs/web_socket",
+    "dart": true
+  },
+  "fixnum": {
+    "rank": 65,
+    "url": "https://github.com/dart-lang/core",
+    "sha": "0762ac318188cf0ade513d1c62b02b72b45f6b33",
+    "checkout": "dart-lang_core",
+    "path": "pkgs/fixnum",
+    "dart": true
+  },
+  "source_map_stack_trace": {
+    "rank": 66,
+    "url": "https://github.com/dart-lang/tools",
+    "sha": "ac31e672c5478eb0baf92e2c5b445aa80ba1ad69",
+    "checkout": "dart-lang_tools",
+    "path": "pkgs/source_map_stack_trace",
+    "dart": true
+  },
+  "checked_yaml": {
+    "rank": 67,
+    "url": "https://github.com/google/json_serializable.dart",
+    "sha": "72bc0441e8fa41683b9a95fad8df0df4c428e9f4",
+    "checkout": "google_json_serializable.dart",
+    "path": "checked_yaml",
+    "dart": true
+  },
+  "webkit_inspection_protocol": {
+    "rank": 68,
+    "url": "https://github.com/google/webkit_inspection_protocol.dart",
+    "sha": "2c255f2a153239d009385774f12eb57e1c3056eb",
+    "checkout": "google_webkit_inspection_protocol.dart",
+    "path": ".",
+    "dart": true
+  },
+  "characters": {
+    "rank": 69,
+    "url": "https://github.com/dart-lang/core",
+    "sha": "0762ac318188cf0ade513d1c62b02b72b45f6b33",
+    "checkout": "dart-lang_core",
+    "path": "pkgs/characters",
+    "dart": true
+  },
+  "shelf_packages_handler": {
+    "rank": 70,
+    "url": "https://github.com/dart-lang/shelf",
+    "sha": "2856b69e67726aa646dc786fa3d6d6dbf42877f4",
+    "checkout": "dart-lang_shelf",
+    "path": "pkgs/shelf_packages_handler",
+    "dart": true
+  },
+  "material_color_utilities": {
+    "rank": 72,
+    "url": "https://github.com/material-foundation/material-color-utilities",
+    "sha": "0f07b68759989d4e065b806229daba6ad000695d",
+    "checkout": "material-foundation_material-color-utilities",
+    "path": "dart",
+    "dart": true
+  },
+  "cli_config": {
+    "rank": 73,
+    "url": "https://github.com/dart-lang/tools",
+    "sha": "ac31e672c5478eb0baf92e2c5b445aa80ba1ad69",
+    "checkout": "dart-lang_tools",
+    "path": "pkgs/cli_config",
+    "dart": true
+  },
+  "leak_tracker": {
+    "rank": 75,
+    "url": "https://github.com/dart-lang/leak_tracker",
+    "sha": "bfb2d612bfda485470573db66ff37de8beac1628",
+    "checkout": "dart-lang_leak_tracker",
+    "path": "pkgs/leak_tracker",
+    "dart": true
+  },
+  "cli_util": {
+    "rank": 76,
+    "url": "https://github.com/dart-lang/tools",
+    "sha": "ac31e672c5478eb0baf92e2c5b445aa80ba1ad69",
+    "checkout": "dart-lang_tools",
+    "path": "pkgs/cli_util",
+    "dart": true
+  },
+  "csslib": {
+    "rank": 77,
+    "url": "https://github.com/dart-lang/tools",
+    "sha": "ac31e672c5478eb0baf92e2c5b445aa80ba1ad69",
+    "checkout": "dart-lang_tools",
+    "path": "pkgs/csslib",
+    "dart": true
+  },
+  "path_provider_android": {
+    "rank": 78,
+    "url": "https://github.com/flutter/packages",
+    "sha": "59ddbcc4f0c94bbc0eb06335722e277f2d0db66a",
+    "checkout": "flutter_packages",
+    "path": "packages/path_provider/path_provider_android"
+  },
+  "yaml_edit": {
+    "rank": 79,
+    "url": "https://github.com/dart-lang/tools",
+    "sha": "ac31e672c5478eb0baf92e2c5b445aa80ba1ad69",
+    "checkout": "dart-lang_tools",
+    "path": "pkgs/yaml_edit",
+    "dart": true
+  },
+  "plugin_platform_interface": {
+    "rank": 80,
+    "url": "https://github.com/flutter/packages",
+    "sha": "59ddbcc4f0c94bbc0eb06335722e277f2d0db66a",
+    "checkout": "flutter_packages",
+    "path": "packages/plugin_platform_interface",
+    "dart": true
+  },
+  "graphs": {
+    "rank": 81,
+    "url": "https://github.com/dart-lang/tools",
+    "sha": "ac31e672c5478eb0baf92e2c5b445aa80ba1ad69",
+    "checkout": "dart-lang_tools",
+    "path": "pkgs/graphs",
+    "dart": true
+  },
+  "fake_async": {
+    "rank": 82,
+    "url": "https://github.com/dart-lang/test",
+    "sha": "2e516e906babd2e41a481713d07c5135c47cc5ab",
+    "checkout": "dart-lang_test",
+    "path": "pkgs/fake_async",
+    "dart": true
+  },
+  "path_provider": {
+    "rank": 83,
+    "url": "https://github.com/flutter/packages",
+    "sha": "59ddbcc4f0c94bbc0eb06335722e277f2d0db66a",
+    "checkout": "flutter_packages",
+    "path": "packages/path_provider/path_provider"
+  },
+  "path_provider_foundation": {
+    "rank": 85,
+    "url": "https://github.com/flutter/packages",
+    "sha": "59ddbcc4f0c94bbc0eb06335722e277f2d0db66a",
+    "checkout": "flutter_packages",
+    "path": "packages/path_provider/path_provider_foundation"
+  },
+  "xdg_directories": {
+    "rank": 86,
+    "url": "https://github.com/flutter/packages",
+    "sha": "59ddbcc4f0c94bbc0eb06335722e277f2d0db66a",
+    "checkout": "flutter_packages",
+    "path": "packages/xdg_directories",
+    "dart": true
+  },
+  "path_provider_windows": {
+    "rank": 87,
+    "url": "https://github.com/flutter/packages",
+    "sha": "59ddbcc4f0c94bbc0eb06335722e277f2d0db66a",
+    "checkout": "flutter_packages",
+    "path": "packages/path_provider/path_provider_windows"
+  },
+  "json_rpc_2": {
+    "rank": 88,
+    "url": "https://github.com/dart-lang/tools",
+    "sha": "ac31e672c5478eb0baf92e2c5b445aa80ba1ad69",
+    "checkout": "dart-lang_tools",
+    "path": "pkgs/json_rpc_2",
+    "dart": true
+  },
+  "url_launcher_android": {
+    "rank": 89,
+    "url": "https://github.com/flutter/packages",
+    "sha": "59ddbcc4f0c94bbc0eb06335722e277f2d0db66a",
+    "checkout": "flutter_packages",
+    "path": "packages/url_launcher/url_launcher_android"
+  },
+  "posix": {
+    "rank": 90,
+    "url": "https://github.com/onepub-dev/dart_posix",
+    "sha": "b913390e4e4686afd20686138d0f188e942e78e8",
+    "checkout": "onepub-dev_dart_posix",
+    "path": ".",
+    "dart": true
+  },
+  "url_launcher_windows": {
+    "rank": 91,
+    "url": "https://github.com/flutter/packages",
+    "sha": "59ddbcc4f0c94bbc0eb06335722e277f2d0db66a",
+    "checkout": "flutter_packages",
+    "path": "packages/url_launcher/url_launcher_windows"
+  },
+  "sse": {
+    "rank": 93,
+    "url": "https://github.com/dart-lang/tools",
+    "sha": "ac31e672c5478eb0baf92e2c5b445aa80ba1ad69",
+    "checkout": "dart-lang_tools",
+    "path": "pkgs/sse",
+    "dart": true
+  },
+  "url_launcher_ios": {
+    "rank": 94,
+    "url": "https://github.com/flutter/packages",
+    "sha": "59ddbcc4f0c94bbc0eb06335722e277f2d0db66a",
+    "checkout": "flutter_packages",
+    "path": "packages/url_launcher/url_launcher_ios"
+  },
+  "shelf_proxy": {
+    "rank": 95,
+    "url": "https://github.com/dart-lang/shelf",
+    "sha": "2856b69e67726aa646dc786fa3d6d6dbf42877f4",
+    "checkout": "dart-lang_shelf",
+    "path": "pkgs/shelf_proxy",
+    "dart": true
+  },
+  "sync_http": {
+    "rank": 96,
+    "url": "https://github.com/google/sync_http.dart",
+    "sha": "6666fff944221891182e1f80bf56569338164d72",
+    "checkout": "google_sync_http.dart",
+    "path": ".",
+    "dart": true
+  },
+  "browser_launcher": {
+    "rank": 98,
+    "url": "https://github.com/dart-lang/tools",
+    "sha": "ac31e672c5478eb0baf92e2c5b445aa80ba1ad69",
+    "checkout": "dart-lang_tools",
+    "path": "pkgs/browser_launcher",
+    "dart": true
+  },
+  "url_launcher": {
+    "rank": 100,
+    "url": "https://github.com/flutter/packages",
+    "sha": "59ddbcc4f0c94bbc0eb06335722e277f2d0db66a",
+    "checkout": "flutter_packages",
+    "path": "packages/url_launcher/url_launcher"
+  }
+}

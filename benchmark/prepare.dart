@@ -1,7 +1,8 @@
 // Clones every fixture of fixtures.json at its pinned commit and runs pub get
 // with the Flutter SDK the benchmark uses.
 //
-//   dart benchmark/prepare.dart --flutter-root=<sdk> [--fixtures=a,b]
+//   dart benchmark/prepare.dart --flutter-root=<sdk> [--fixtures=a,b] \
+//     [--fixtures-file=top_packages.json]
 import 'dart:convert';
 import 'dart:io';
 
@@ -17,7 +18,9 @@ Future<void> main(List<String> arguments) async {
   }
   final benchmarkDir = File.fromUri(Platform.script).parent.path;
   final fixturesDir = args['fixtures-dir'] ?? '$benchmarkDir/.fixtures';
-  final all = jsonDecode(File('$benchmarkDir/fixtures.json').readAsStringSync()) as Map<String, dynamic>;
+  final fixturesFile = args['fixtures-file'] ?? 'fixtures.json';
+  final file = File(fixturesFile).existsSync() ? File(fixturesFile) : File('$benchmarkDir/$fixturesFile');
+  final all = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
   final names = args['fixtures']?.split(',') ?? all.keys.toList();
 
   for (final name in names) {
@@ -27,7 +30,8 @@ Future<void> main(List<String> arguments) async {
       // The framework's own tests, at the commit of the SDK itself.
       root = '$flutterRoot/${fixture['path']}';
     } else {
-      final checkout = '$fixturesDir/$name';
+      // Packages of one repository share a checkout, at one commit.
+      final checkout = '$fixturesDir/${fixture['checkout'] ?? name}';
       if (!Directory('$checkout/.git').existsSync()) {
         await _run(['git', 'clone', '--filter=blob:none', fixture['url'] as String, checkout]);
       }
