@@ -3334,15 +3334,10 @@ class _WorkerPool {
           final (file, name) = _split(names[index]);
           progress.started(worker.id, file, name);
           final roundTrip = Stopwatch()..start();
-          final result = await _untilHung(
-            pending[i],
-            declarations[index].timeoutMs,
-            (limit) {
-              hung = true;
-              return _Result(limit.inMilliseconds, [_hungMessage(limit)], worker.log);
-            },
-            sharedLimit: isOwn ? null : _sharedLimit(_history.timings[names[index]]),
-          );
+          final result = await _untilHung(pending[i], declarations[index].timeoutMs, (limit) {
+            hung = true;
+            return _Result(limit.inMilliseconds, [_hungMessage(limit)], worker.log);
+          }, sharedLimit: isOwn ? null : _sharedLimit(_history.timings[names[index]]));
           results[index] = result;
           // The round trip, as thousands of tiny tests take mostly that.
           // Known with the first test of the file, before it is shared.
@@ -4061,7 +4056,12 @@ class _Worker {
 
   void kill() => _process.kill(ProcessSignal.sigkill);
 
-  Future<void> exit() async {
+  // A pool exits idle workers early and all of them again at the end, by
+  // then the first EXIT may have closed the worker's stdin.
+  Future<void>? _exiting;
+  Future<void> exit() => _exiting ??= _exit();
+
+  Future<void> _exit() async {
     if (_exited) {
       return;
     }
