@@ -1,4 +1,4 @@
-import 'package:shuttle/src/virtual_root.dart';
+import 'package:hottest/src/virtual_root.dart';
 import 'package:test/test.dart';
 
 void main() {

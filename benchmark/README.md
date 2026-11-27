@@ -1,0 +1,64 @@
+# Benchmarks
+
+Every number hottest publishes comes from these scripts, and anyone can run them again.
+
+```bash
+dart benchmark/prepare.dart --flutter-root=<flutter sdk>
+dart benchmark/run.dart --flutter-root=<flutter sdk> [--fixtures=go_router,bloc] \
+  [--scenarios=warm,edit,cold,watch] [--runs=5] [--concurrency=8]
+```
+
+`prepare.dart` clones each fixture of [fixtures.json](fixtures.json) at its pinned commit into `benchmark/.fixtures` and runs `pub get` with that SDK.
+The `flutter` fixture is the framework's own suite, `packages/flutter/test` of the SDK, at the SDK's commit.
+`run.dart` writes `benchmark/results/<time>/results.json` with every sample, the machine, the SDK version and the hottest commit, and the full output of every run to `logs/`.
+
+## Rules
+
+- **Same SDK.** Both runners use the Flutter SDK given with `--flutter-root`, also for `pub get`.
+- **Same parallelism.** `flutter test --concurrency=N` and `dart test --concurrency=N` run against `hottest --workers=N`, 8 by default.
+- **Same tests, same result.** A first run of each runner is discarded, and it records the passed, skipped and failed counts of `flutter test`.
+  A sample whose counts differ, or whose exit code disagrees with them, is marked invalid in the results.
+  A flaky test of hottest passed in a fresh worker, so it counts as passed.
+- **Same network.** hottest blocks the network by default, `flutter test` does not, so hottest runs with `--allow-network`.
+  Without it, Flutter's golden comparator would skip its comparisons under hottest.
+- **Skia Gold from a local cache.** For the `flutter` fixture, [gold_cache.dart](gold_cache.dart) answers the requests of Flutter's golden comparator, for both runners alike.
+  See [Skia Gold](#skia-gold).
+- **Interleaved.** Each round runs both runners, the order flips every round, so thermal and cache drift hits both alike.
+- **Nothing in the background.** Before each run the script waits until no `flutter_tester`, `frontend_server`, `flutter_tools` or hottest process is left, also the package kernels hottest compiles after it exited.
+- **A fresh hottest cache.** `XDG_CACHE_HOME` points into the results folder, so `~/.cache/hottest` of the machine is never read.
+- **Medians**, with min, max and every sample in the results.
+
+## Scenarios
+
+| Scenario | Before each run | What it shows |
+| --- | --- | --- |
+| `warm` | nothing changed since the last run | rerunning the suite, as before a commit |
+| `edit` | a new function appended to a library file of the package | the edit-and-test loop |
+| `cold` | `build/`, `.dart_tool/flutter_build` and hottest's cache deleted | a first run on a fresh CI machine without a cache |
+| `watch` | the same edit, then `flutter test <file>`, against a running `hottest --watch <file>` measured from the save to the result | the loop while working on one test |
+
+`flutter test` has no watch mode, so `watch` compares against what a developer runs instead.
+
+## Skia Gold
+
+Flutter's `flutter_test_config.dart` asks Skia Gold once per test file whether it is reachable, and once per golden test for the expected image.
+Gold answers a machine about 7 requests a second, so without a cache the `flutter` fixture measures Gold's rate limit and not the runners.
+
+For a fixture with `"gold_cache": true`, `run.dart` starts a local server on the loopback and changes one line of the SDK's `packages/flutter_goldens/lib/flutter_goldens.dart` for the time of the benchmark.
+The golden comparator's `HttpClient` then connects to that server, whose port it reads from `HOTTEST_BENCHMARK_GOLD_PORT`.
+The file is restored when the fixture is done, also on Ctrl-C.
+After a crash, `git -C <flutter sdk> checkout packages/flutter_goldens` restores it, and `run.dart` refuses to start until then.
+
+The server answers a request it has seen from `benchmark/.fixtures/gold_cache`, and sends one it has not seen to Gold once, keeping the answer.
+The discarded reference runs fill the cache, so the timed runs find every answer there.
+Every sample records `gold_cache_misses`, the requests that still went to Gold, and a sample with any is marked invalid.
+The fixture records all hits and misses.
+On a machine without the cache, the first reference run takes longer while it fills it, about 13 seconds on an Apple M5 Max with 630 answers.
+
+## Known limits
+
+- hottest runs the files of a worker in one isolate, `flutter test` gives every file its own.
+  A file that needs its own binding, or that fails after other files and passes alone, runs in a fresh worker, and hottest remembers that for the next run.
+- `cold` is slower with hottest: it compiles one entrypoint with every test file and caches the package kernels, which pays off from the second run on.
+- hottest declares some files more often than `flutter test`: once to learn their binding, and again in their own fresh worker.
+  With the Gold cache that costs a request on the loopback, against Gold itself it would cost time.

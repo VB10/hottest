@@ -1,4 +1,4 @@
-import 'package:shuttle/src/static_state.dart';
+import 'package:hottest/src/static_state.dart';
 import 'package:test/test.dart';
 
 const _field = StaticField(libraryUri: 'package:app/a.dart', className: 'Cache', name: 'entries', isFinal: true);

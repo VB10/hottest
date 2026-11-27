@@ -1,4 +1,4 @@
-import 'package:shuttle/src/test_on.dart';
+import 'package:hottest/src/test_on.dart';
 import 'package:test/test.dart';
 
 void main() {

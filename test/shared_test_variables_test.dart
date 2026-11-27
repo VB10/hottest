@@ -1,4 +1,4 @@
-import 'package:shuttle/src/shared_test_variables.dart';
+import 'package:hottest/src/shared_test_variables.dart';
 import 'package:test/test.dart';
 
 List<String> _find(String source) {

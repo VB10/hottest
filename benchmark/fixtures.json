@@ -1,0 +1,100 @@
+{
+  "flutter": {
+    "sdk": true,
+    "path": "packages/flutter",
+    "edit": "lib/src/foundation/constants.dart",
+    "watch": "test/widgets/text_test.dart",
+    "gold_cache": true
+  },
+  "fluent_ui": {
+    "url": "https://github.com/bdlukaa/fluent_ui",
+    "sha": "814bcd9251ac0ca6a1552ed72a6fcbff688e4ddc",
+    "path": ".",
+    "edit": "lib/fluent_ui.dart",
+    "watch": "test/toggle_switch_test.dart"
+  },
+  "go_router": {
+    "url": "https://github.com/flutter/packages",
+    "sha": "105a874612c2061d472da518d0d060c6e8839552",
+    "path": "packages/go_router",
+    "edit": "lib/go_router.dart",
+    "watch": "test/stateful_shell_route_system_back_test.dart"
+  },
+  "flex_color_scheme": {
+    "url": "https://github.com/rydmike/flex_color_scheme",
+    "sha": "c4a81795175721fd451336913b5248db77e8aa29",
+    "path": ".",
+    "edit": "lib/flex_color_scheme.dart",
+    "watch": "test/flex_color_scheme_region_widget_test.dart"
+  },
+  "auto_route": {
+    "url": "https://github.com/Milad-Akarie/auto_route_library",
+    "sha": "1505c67a42466bb929c2ad833c5b15d67b94b2f9",
+    "path": "auto_route",
+    "edit": "lib/auto_route.dart"
+  },
+  "flutter_animate": {
+    "url": "https://github.com/gskinner/flutter_animate",
+    "sha": "62c12040b1e3f80403b4fbfa48649155df006eb5",
+    "path": ".",
+    "edit": "lib/flutter_animate.dart"
+  },
+  "flutter_map": {
+    "url": "https://github.com/fleaflet/flutter_map",
+    "sha": "2461d1e8498c58a7f4697acf2de45560bc34dd20",
+    "path": ".",
+    "edit": "lib/flutter_map.dart"
+  },
+  "flutter_bloc": {
+    "url": "https://github.com/felangel/bloc",
+    "sha": "654f15a566fe26a5c5d499c2b75a955d81eb8bca",
+    "path": "packages/flutter_bloc",
+    "edit": "lib/flutter_bloc.dart"
+  },
+  "bloc": {
+    "url": "https://github.com/felangel/bloc",
+    "sha": "654f15a566fe26a5c5d499c2b75a955d81eb8bca",
+    "path": "packages/bloc",
+    "edit": "lib/bloc.dart",
+    "dart": true
+  },
+  "lichess": {
+    "url": "https://github.com/lichess-org/mobile",
+    "sha": "6ae7ab39fceb2202444846d2364a90728a6cb617",
+    "path": ".",
+    "edit": "lib/src/constants.dart",
+    "build_runner": true
+  },
+  "ubuntu_bootstrap": {
+    "url": "https://github.com/canonical/ubuntu-desktop-provision",
+    "sha": "b3906fe7bea0fc1d4f47f4dd61b8c2c522fc4542",
+    "path": "apps/ubuntu_bootstrap",
+    "edit": "lib/ubuntu_bootstrap.dart"
+  },
+  "super_editor": {
+    "url": "https://github.com/Flutter-Bounty-Hunters/super_editor",
+    "sha": "eb49564fd84deb2aa76f5b4484134e80228817ce",
+    "path": "super_editor",
+    "edit": "lib/super_editor.dart"
+  },
+  "riverpod": {
+    "url": "https://github.com/rrousselGit/riverpod",
+    "sha": "a16873f97a1eefd07e14506cb96fcd350c9e62e8",
+    "path": "packages/riverpod",
+    "edit": "lib/riverpod.dart",
+    "dart": true
+  },
+  "drift": {
+    "url": "https://github.com/simolus3/drift",
+    "sha": "ec871b61217596fd7ed5b4ffef49f4bc926515c7",
+    "path": "drift",
+    "edit": "lib/drift.dart",
+    "dart": true
+  },
+  "fl_chart": {
+    "url": "https://github.com/imaNNeo/fl_chart",
+    "sha": "74a95c3725633311ca669e189ce70b971c89a8c2",
+    "path": ".",
+    "edit": "lib/fl_chart.dart"
+  }
+}

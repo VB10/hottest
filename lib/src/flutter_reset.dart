@@ -35,12 +35,25 @@ String? _lastFile;
 /// [_flutterState] after the last test of each file that ran.
 final _flutterStateLeftBy = <String, String>{};
 
+/// The binding when it has the widgets layer. Flutter's own tests also
+/// install a bare BindingBase, whose instance getters assert.
+flutter_widgets.WidgetsBinding? _widgetsBinding() {
+  if (flutter_foundation.BindingBase.debugBindingType() == null) {
+    return null;
+  }
+  try {
+    return flutter_widgets.WidgetsBinding.instance;
+  } on Object {
+    return null;
+  }
+}
+
 /// The settings a test can leave behind, as far as they can be read.
 String _flutterState() {
-  if (flutter_foundation.BindingBase.debugBindingType() == null) {
+  final binding = _widgetsBinding();
+  if (binding == null) {
     return '';
   }
-  final binding = flutter_widgets.WidgetsBinding.instance;
   final dispatcher = binding.platformDispatcher;
   return [
     for (final view in dispatcher.views) ...[
@@ -78,10 +91,10 @@ String _surfaceConstraints(flutter_widgets.WidgetsBinding binding) {
 /// scale, brightness and the other platform values, the surface size, the
 /// image cache, the platform override and the time dilation.
 Future<void> _resetFlutterState() async {
-  if (flutter_foundation.BindingBase.debugBindingType() == null) {
+  final binding = _widgetsBinding();
+  if (binding == null) {
     return;
   }
-  final binding = flutter_widgets.WidgetsBinding.instance;
   final dispatcher = binding.platformDispatcher;
   if (dispatcher is TestPlatformDispatcher) {
     dispatcher.clearAllTestValues();
@@ -138,8 +151,14 @@ Future<void> _resetSurfaceSize(TestWidgetsFlutterBinding binding) async {
 /// that relies on the defaults. A first test of a file needs nothing, its
 /// setUpAll has reset already.
 Future<void> _enterFile(String file) async {
-  final comesBack = _lastFile != file && _flutterStateLeftBy.containsKey(file);
+  final isSwitch = _lastFile != file;
+  final comesBack = isSwitch && _flutterStateLeftBy.containsKey(file);
   _lastFile = file;
+  if (isSwitch) {
+    // The first error a file reports prints in full, the next ones as one
+    // line. In flutter test the count starts at zero per file.
+    flutter_foundation.FlutterError.resetErrorCount();
+  }
   if (comesBack) {
     // What a file set on purpose cannot be put back, so only a file that
     // left the defaults gets them again.

@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:shuttle/src/test_config.dart';
+import 'package:hottest/src/test_config.dart';
 import 'package:test/test.dart';
 
 void main() {

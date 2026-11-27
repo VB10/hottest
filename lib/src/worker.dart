@@ -3,6 +3,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:boolean_selector/boolean_selector.dart';
 import 'package:test_api/scaffolding.dart' show Timeout;
@@ -18,15 +19,15 @@ import 'package:test_api/src/backend/suite.dart';
 import 'package:test_api/src/backend/suite_platform.dart';
 import 'package:test_api/src/backend/test.dart';
 
-// Copied next to this file into the project, which has no shuttle package.
+// Copied next to this file into the project, which has no hottest package.
 // ignore: always_use_package_imports
 import 'hybrid.dart';
 
 /// Prefix of every protocol line on stdout, so engine and app output can't
 /// be confused with it.
-const String protocolPrefix = '\u0001SHUTTLE ';
+const String protocolPrefix = '\u0001HOTTEST ';
 
-/// Runs inside a `flutter_tester` process, started by `bin/shuttle.dart`.
+/// Runs inside a `flutter_tester` process, started by `bin/hottest.dart`.
 ///
 /// Declares all tests once, then runs the test indices the coordinator sends
 /// on stdin, one at a time, in this warm process:
@@ -43,6 +44,15 @@ Future<void> runWorker(
   // The binding reports a failure after the test completed, outside the
   // test's zone. Unhandled, that error would kill the flutter_tester process.
   final done = Completer<void>();
+  // A main that awaits the engine before it declares, like decoding an
+  // image, leaves the event loop without Dart work, and flutter_tester
+  // would exit. flutter test's channel to the runner keeps it open.
+  final keepAlive = RawReceivePort();
+  unawaited(done.future.whenComplete(keepAlive.close));
+  // The binding replaces it with its own mock once a file installs it.
+  if (!_allowNetwork) {
+    HttpOverrides.global = _NoNetwork();
+  }
   runZonedGuarded(() => _runWorker(testMain, testExecutable).then(done.complete), (error, stack) {
     final errors = _currentErrors;
     if (errors != null) {
@@ -58,51 +68,66 @@ Future<void> runWorker(
 /// `flutter test` does.
 final _platform = SuitePlatform(Runtime.vm, os: OperatingSystem.findByIoName(Platform.operatingSystem));
 
-/// `SHUTTLE_PROFILE` keeps the output of passing tests too.
-final bool _profiling = Platform.environment.containsKey('SHUTTLE_PROFILE');
+/// `HOTTEST_PROFILE` keeps the output of passing tests too.
+final bool _profiling = Platform.environment.containsKey('HOTTEST_PROFILE');
 
 /// Errors of the test that runs right now.
 List<String>? _currentErrors;
 
-/// The test files this worker declares, from `SHUTTLE_FILES`, one per line.
-/// All files without it.
-final Set<String>? _ownFiles = Platform.environment['SHUTTLE_FILES']?.split('\n').toSet();
+/// The test files the next pass over the entry's files declares. First
+/// those of `HOTTEST_FILES`, one per line, all files without it. Later the
+/// file a worker declares when it gets its first test of it.
+Set<String>? _declaring = Platform.environment['HOTTEST_FILES']?.split('\n').where((it) => it.isNotEmpty).toSet();
 
 /// Files whose tests need another test binding than the one an earlier file
 /// installed. Their tests run in other workers.
 final Set<String> _otherBinding = {};
 
-/// Test files that use the Flutter test binding, by what they declare.
-final Set<String> _bindingFiles = {};
-
-final _bindingInSource = RegExp('testWidgets|WidgetTester|TestWidgetsFlutterBinding|ensureInitialized');
-final Map<String, bool> _usesBinding = {};
-
-/// Whether the test file at [path] uses the Flutter test binding. flutter
-/// test runs every file in an isolate of its own, so only a file that
-/// installs the binding gets its mocked HTTP client. A worker keeps one
-/// binding for all files. Any doubt counts as using it, so a widget test
-/// never reaches the real network.
-bool _fileUsesBinding(String path) {
-  return _usesBinding[path] ??= () {
-    if (_bindingFiles.contains(path)) {
-      return true;
-    }
-    final source = File('test/$path');
-    return !source.existsSync() || _bindingInSource.hasMatch(source.readAsStringSync());
-  }();
+/// No test reaches the network, also one without the Flutter binding,
+/// whose mock answers every request with a 400. Unlike `dart test`, on
+/// purpose: a test that needs a server starts one on the loopback, which
+/// stays reachable.
+///
+/// `--allow-network` lifts it, and a test can lift it for itself with
+/// `HttpOverrides.runWithHttpOverrides(body, MyHttp())`, where `MyHttp`
+/// extends [HttpOverrides] without overriding anything, which also gets past
+/// the Flutter binding's mock in `flutter test`.
+class _NoNetwork extends HttpOverrides {
+  @override
+  HttpClient createHttpClient(SecurityContext? context) {
+    return super.createHttpClient(context)
+      ..connectionFactory = (uri, proxyHost, proxyPort) {
+        final host = proxyHost ?? uri.host;
+        final isLoopback = host == 'localhost' || (InternetAddress.tryParse(host)?.isLoopback ?? false);
+        if (!isLoopback) {
+          return Future.error(SocketException('hottest blocks network access in tests: $uri'));
+        }
+        final port = proxyPort ?? uri.port;
+        if (uri.isScheme('https') && proxyHost == null) {
+          return SecureSocket.startConnect(host, port, context: context);
+        }
+        return Socket.startConnect(host, port);
+      };
+  }
 }
 
-/// Creates real HTTP clients, as without any override.
-class _RealHttp extends HttpOverrides {}
+/// The type of the test binding installed so far, set by the entry of a
+/// Flutter project, which reports it so files of one binding share workers.
+String? Function()? bindingType;
+
+/// `--allow-network`, see [_NoNetwork].
+final bool _allowNetwork = Platform.environment['HOTTEST_ALLOW_NETWORK'] == 'true';
+
+/// Real HTTP clients, as without an override.
+class _Network extends HttpOverrides {}
 
 /// Whether this worker declares the test file at [path].
-bool ownsFile(String path) => _ownFiles?.contains(path) ?? true;
+bool ownsFile(String path) => _declaring?.contains(path) ?? true;
 
 // Only the first worker of a pool reports where the tests are, the runner
 // takes the declarations from it. Collecting a trace for every test makes
 // up most of a worker's start.
-var _locate = Platform.environment['SHUTTLE_LOCATE'] != 'false';
+var _locate = Platform.environment['HOTTEST_LOCATE'] != 'false';
 
 /// The root group of every declared file.
 final List<Group> _fileGroups = [];
@@ -113,7 +138,7 @@ final List<String> _filePaths = [];
 /// Marks every group and test of a file with its index. The suite copies the
 /// groups when it filters them for the platform, a tag survives that. Tags
 /// have to be identifiers, so they can't hold the path itself.
-const _fileTag = 'shuttleFile';
+const _fileTag = 'hottestFile';
 
 /// The test file of a test in [groups], the suite's root group first.
 String? _fileOf(List<Group> groups) {
@@ -126,10 +151,14 @@ String? _fileOf(List<Group> groups) {
 }
 
 /// The parts of the project's dart_test.yaml that apply to every file, from
-/// `SHUTTLE_TEST_CONFIG`: a timeout, a platform selector and per tag a skip
+/// `HOTTEST_TEST_CONFIG`: a timeout, a platform selector and per tag a skip
 /// and a timeout.
-final Metadata _config = () {
-  final json = Platform.environment['SHUTTLE_TEST_CONFIG'];
+final Metadata _config = Metadata(
+  chainStackTraces: Platform.environment['HOTTEST_CHAIN_STACK_TRACES'] == 'true' ? true : null,
+).merge(_projectConfig);
+
+final Metadata _projectConfig = () {
+  final json = Platform.environment['HOTTEST_TEST_CONFIG'];
   if (json == null) {
     return Metadata();
   }
@@ -166,7 +195,7 @@ final Metadata _config = () {
 /// A worker has one test binding, the first file that installs one decides.
 /// A file that installs another one is left out and reported to the runner.
 /// The worker that finds out installs the default binding first, see
-/// `SHUTTLE_DEFAULT_BINDING`, as a file that asks for the default one gets any
+/// `HOTTEST_DEFAULT_BINDING`, as a file that asks for the default one gets any
 /// installed binding without complaint, so only a file that wants another one
 /// can tell.
 ///
@@ -196,7 +225,12 @@ Future<void> declareFile(
     ),
   );
   try {
-    await declarer.declare(() => runZoned(declare, zoneValues: {#test.declarer: _RecordingDeclarer(declarer, path)}));
+    // Not the binding's mock, which may only print in a test: a
+    // flutter_test_config.dart like Flutter's own creates an HttpClient.
+    await HttpOverrides.runWithHttpOverrides(
+      () => declarer.declare(() => runZoned(declare, zoneValues: {#test.declarer: _RecordingDeclarer(declarer, path)})),
+      _allowNetwork ? _Network() : _NoNetwork(),
+    );
   } on Object catch (error) {
     if (!'$error'.contains('Binding is already initialized')) {
       rethrow;
@@ -270,15 +304,17 @@ Future<void> _runWorker(
   Future<void> Function(Future<void> Function() testMain) testExecutable,
 ) async {
   final tests = <({Test test, List<Group> groups, String name})>[];
+  // The indices in tests of each file's tests, in the order it declares them.
+  final testsOfFile = <String, List<int>>{};
 
-  // Called again after a hot reload, so the tests run the reloaded code.
-  Future<Suite> declare() async {
-    _otherBinding.clear();
-    _fileGroups.clear();
-    _filePaths.clear();
-    await testExecutable(testMain);
-    final suite = Suite(Group.root(List.of(_fileGroups)), SuitePlatform(Runtime.vm));
+  // Builds the suite of the files declared so far. Files declared later
+  // come last, so the indices of the tests before them stay.
+  // A group belongs to one parent, so each file gets a root of its own, once.
+  final rootOf = <Group, Group>{};
+  Suite build() {
+    final suite = Suite(Group.root(const []), SuitePlatform(Runtime.vm));
     tests.clear();
+    testsOfFile.clear();
     void collect(Group group, List<Group> parents) {
       final groups = [...parents, group];
       for (final entry in group.entries) {
@@ -297,19 +333,46 @@ Future<void> _runWorker(
         if (!entry.metadata.testOn.evaluate(_platform)) {
           continue;
         }
-        // testWidgets declares its tests with the binding's fixed timeout,
-        // a plain test scales the default one.
-        final hasFixedTimeout = entry.metadata.timeout.scaleFactor == null;
-        if (file != null && hasFixedTimeout) {
-          _bindingFiles.add(file);
-        }
         // Each file declares its tests without its path, which leads the name.
+        (testsOfFile[file ?? ''] ??= []).add(tests.length);
         tests.add((test: entry, groups: groups, name: '$file ${entry.name}'));
       }
     }
 
-    collect(suite.group, const []);
+    for (final group in _fileGroups) {
+      collect(rootOf[group] ??= Group.root([group]), const []);
+    }
     return suite;
+  }
+
+  // Called again after a hot reload, so the tests run the reloaded code.
+  Future<Suite> declare() async {
+    if (_declaring != null) {
+      // The files declared so far, and those that wanted another binding,
+      // which may want this one now.
+      _declaring = {..._filePaths, ..._otherBinding, ...?_declaring};
+    }
+    _otherBinding.clear();
+    _fileGroups.clear();
+    _filePaths.clear();
+    rootOf.clear();
+    await testExecutable(testMain);
+    return build();
+  }
+
+  // A worker that started with some of the files declares another one when
+  // it gets its first test of it, as flutter test declares each file in the
+  // process that runs it.
+  Future<Suite> declareAlso(Set<String> files) async {
+    final before = _declaring;
+    _declaring = files;
+    try {
+      await testExecutable(testMain);
+    } finally {
+      // A worker that declares all files keeps doing so.
+      _declaring = before == null ? null : {...before, ...files};
+    }
+    return build();
   }
 
   var suite = await declare();
@@ -330,24 +393,10 @@ Future<void> _runWorker(
     return errors.isEmpty ? ['failed without error (${liveTest.state.result})'] : errors;
   }
 
-  Future<List<String>> runLiveIn(String? file, Test test, List<Group> groups, StringBuffer output) async {
-    // The binding mocks HTTP for every file once it is installed.
-    final isMocked = HttpOverrides.current != null;
-    if (isMocked && file != null) {
-      if (!_fileUsesBinding(file)) {
-        return HttpOverrides.runWithHttpOverrides(() => runLiveTest(test, groups, output), _RealHttp());
-      }
-    }
-    return runLiveTest(test, groups, output);
-  }
-
   Future<List<String>> runLive(Test test, List<Group> groups, StringBuffer output) async {
     final file = _fileOf(groups);
     hybridTestFile = file;
-    return runZoned(
-      () => runLiveIn(file, test, groups, output),
-      zoneValues: {#test.runner.test_channel: hybridChannel},
-    );
+    return runZoned(() => runLiveTest(test, groups, output), zoneValues: {#test.runner.test_channel: hybridChannel});
   }
 
   void send(String type, Object payload) {
@@ -357,9 +406,10 @@ Future<void> _runWorker(
   send('READY', {
     'tests': [
       for (final t in tests)
-        if (_locate) _describe(t.test, t.name) else {'name': t.name},
+        if (_locate) _describe(t.test, t.name) else {'name': t.name, 'timeoutMs': _timeoutMs(t.test)},
     ],
     'otherBinding': _otherBinding.toList(),
+    'binding': bindingType?.call(),
   });
 
   await for (final line in stdin.transform(utf8.decoder).transform(const LineSplitter())) {
@@ -377,11 +427,44 @@ Future<void> _runWorker(
       });
       continue;
     }
+    if (line.startsWith('DECLARE ')) {
+      // Files no other worker declared, after a hot reload.
+      final files = line.substring('DECLARE '.length).split('\t').toSet().difference({..._filePaths, ..._otherBinding});
+      suite = await declareAlso(files);
+      send('READY', {
+        'tests': [for (final t in tests) _describe(t.test, t.name)],
+        'otherBinding': _otherBinding.toList(),
+      });
+      continue;
+    }
     if (!line.startsWith('RUN ')) {
       continue;
     }
-    final index = int.parse(line.substring(4));
-    final (:test, :groups, name: _) = tests[index];
+    // `RUN <index>`, or `RUN <index> <position> <file>`: the test at that
+    // position of the file, which the worker declares first if it has not.
+    final parts = line.substring(4).split(' ');
+    final index = int.parse(parts[0]);
+    var local = index;
+    if (parts.length > 2) {
+      final position = int.parse(parts[1]);
+      final file = parts.sublist(2).join(' ');
+      final isNewFile = !_filePaths.contains(file) && !_otherBinding.contains(file);
+      if (isNewFile) {
+        suite = await declareAlso({file});
+      }
+      final ofFile = testsOfFile[file];
+      if (ofFile == null || position >= ofFile.length) {
+        final reason = _otherBinding.contains(file) ? 'it needs another test binding' : 'it declared fewer tests';
+        send('RESULT', {
+          'index': index,
+          'ms': 0,
+          'errors': ['$file could not be declared in worker $pid: $reason'],
+        });
+        continue;
+      }
+      local = ofFile[position];
+    }
+    final (:test, :groups, name: _) = tests[local];
     if (test.metadata.skip) {
       send('RESULT', {'index': index, 'ms': 0, 'errors': const <String>[], 'skipped': true});
       continue;
@@ -443,6 +526,7 @@ Map<String, Object?> _describe(Test test, String name) {
   final declaration = frames.where((it) => it.uri.path.endsWith('/test/$file')).firstOrNull;
   return {
     'name': name,
+    'timeoutMs': _timeoutMs(test),
     if (declaration != null) ...{
       'url': declaration.uri.toString(),
       'line': declaration.line,
@@ -450,6 +534,11 @@ Map<String, Object?> _describe(Test test, String name) {
     },
   };
 }
+
+/// When the test's own timeout fails it, null for `Timeout.none`. A plain
+/// test gets 30 seconds scaled by its timeout, like `dart test` and
+/// `flutter test`, a `testWidgets` the binding's fixed one.
+int? _timeoutMs(Test test) => test.metadata.timeout.apply(const Duration(seconds: 30))?.inMilliseconds;
 
 /// Scratch memory for `clock_gettime` and `getrusage`, which write a few
 /// 64 bit words.
@@ -482,7 +571,7 @@ int? _threadCpuMicros() {
   return _cpuTimeBuffer[0] * 1000000 + _cpuTimeBuffer[1] ~/ 1000;
 }
 
-/// CPU time of the whole process so far, all threads, for `SHUTTLE_PROFILE`.
+/// CPU time of the whole process so far, all threads, for `HOTTEST_PROFILE`.
 int _processCpuMicros() {
   // RUSAGE_SELF. User and system time come first, as timevals of 64 bit
   // seconds and microseconds that take 32 bits on macOS.

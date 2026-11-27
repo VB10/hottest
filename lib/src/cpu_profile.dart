@@ -3,7 +3,7 @@ import 'dart:io';
 
 import 'package:vm_service/vm_service.dart';
 
-/// Samples the CPU of a worker through its VM service, for `SHUTTLE_PROFILE`.
+/// Samples the CPU of a worker through its VM service, for `HOTTEST_PROFILE`.
 ///
 /// The samples are read once, when the worker exits. Reading them while
 /// tests run pauses the isolate long enough that real-time timeouts in the

@@ -1,200 +1,222 @@
-# shuttle
+# hottest
 
-Runs the tests of a Flutter project in warm `flutter_tester` workers instead of one process per file.
-A Dart package without `flutter_test` runs on warm Dart VM workers instead, with the Dart SDK that runs shuttle.
-It runs the same tests as `flutter test`, with the same outcome, on the suites of 20 popular Flutter packages.
+**Your Flutter and Dart tests, up to 8.8× faster.**
 
-- Compiles one entrypoint with all test files, only when a source changed, and incrementally.
-- A worker runs a whole file in declaration order, like `dart test`, so `setUpAll` and lazily created state run once per file.
-  Files go out longest first, and idle workers take tests from the end of files still running, so one long file no longer sets the wall time.
-  They leave a file alone when setting it up again, measured as its first test in a worker, costs more than half of the time left on it.
-- Runs the files with tests that failed last time first, so a red result shows up within seconds.
-  `--test-randomize-ordering-seed` shuffles files and tests instead.
-- Prints a test's output only when it fails.
-- Shows a live view in an interactive terminal: a progress bar with counts and the time left, every worker with the test it runs and for how long, and failures as they happen.
-  Without a terminal, or with `CI` set, it prints a character per test instead.
-- Kills and replaces a worker whose test runs past 90 seconds.
-- Replays the failed tests of a file in a fresh worker, alone first, then after the earlier tests of their file when they fail alone too.
-  A test that passes there depends on state another test left behind: it counts as flaky and fails the run, and the runner lists the candidates.
-- `--watch` hot reloads saved files into the warm workers and reruns the selected tests.
-  It watches every package the tests compile from: this project, path dependencies, the pub cache and the Flutter SDK.
-  A changed `pubspec.lock` or package config restarts compiler and workers.
-  Hot reload keeps the values of globals and statics, so a changed `final` or `var` initializer restarts the workers instead, and so does a change hot reload rejects.
-  Constants reload.
-- The compile cache covers the same files, as the compiler lists every source it reads.
+`hottest` is a drop-in replacement for `flutter test` and `dart test` engineered around one obsession: **speed**. It compiles your test suite once, caches everything that didn't change, keeps warm `flutter_tester` and Dart VM workers alive, steals tests out of slow files, and hot-reloads edits in ~200 ms — with zero changes to your tests.
 
-## Usage
+> [!NOTE]
+> **hottest is currently an experiment.** It exists to prove how fast Flutter and Dart test runs can be when process startup, redundant recompilation, and per-file scheduling bottlenecks are removed. My hope is that the ideas proven here get adopted directly into the official `flutter test` and `dart test` runners.
 
-Install it once, then run it from the root of a Flutter or Dart project:
+---
+
+## The Numbers
+
+Measured across **8 popular open-source Flutter & Dart packages** (231 sequential trials, identical test counts verified, Apple M5 Max · Flutter 3.50.1 · Dart 3.14.0):
+
+| Metric | Official runner | `hottest` | Gain |
+| --- | ---: | ---: | ---: |
+| **Edit → pass (`--watch` hot reload)** | `1.82 s` (`flex_color_scheme`) | **`207 ms`** | **8.8× faster** (`-1.62 s / save`) |
+| **Full suite (cached kernel)** | `3.44 s` (`flutter_animate`) | **`0.61 s`** | **5.7× faster** (`-2.83 s`) |
+| **Full suite (2,383 tests)** | `7.92 s` (`flex_color_scheme`) | **`1.96 s`** | **4.0× faster** (`-5.96 s`) |
+| **Full suite after a 1-line `lib/` edit** | `9.03 s` (`fluent_ui`) | **`3.10 s`** | **2.9× faster** (`-5.93 s`) |
+| **Pure Dart suite (`dart test`)** | `4.23 s` (`bloc`) | **`1.23 s`** | **3.5× faster** (`-3.01 s`) |
+| **Time to first red failure** | `6.96 s` (`fluent_ui`) | **`1.42 s`** | **4.9× faster** (`-5.55 s`) |
+| **Fresh git worktree / CI compile** | `4.29 s` (cold compile) | **`0.61 s`** | **7.0× faster** (`-3.68 s`) |
+| **Breaking a 9 s single-file wall** | `9.00 s` (`go_router_test.dart`) | **`2.33 s`** (all 482 tests) | **3.9× faster than 1 file** |
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="doc/benchmarks/full-suites-dark.svg">
+  <img alt="Full test suite wall time comparison between flutter test / dart test and hottest across 8 packages" src="doc/benchmarks/full-suites-light.svg">
+</picture>
+
+| Package | Files | Tests | Official | `hottest` (after `lib/` edit) | `hottest` (cached) | First run (pkg cache) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [fluent_ui](https://github.com/bdlukaa/fluent_ui) | 46 | 445 | 9.03 s | **3.10 s** (2.9×) | **2.44 s** (3.7×) | **4.17 s** (2.2×) |
+| [go_router](https://github.com/flutter/packages/tree/main/packages/go_router) | 32 | 482 | 8.89 s | **3.13 s** (2.8×) | **2.61 s** (3.4×) | **4.66 s** (1.9×) |
+| [flex_color_scheme](https://github.com/rydmike/flex_color_scheme) | 66 | 2,383 | 7.92 s | **2.79 s** (2.8×) | **1.96 s** (4.0×) | **3.36 s** (2.4×) |
+| [bloc](https://github.com/felangel/bloc/tree/master/packages/bloc) *(pure Dart)* | 6 | 119 | 4.23 s | **1.32 s** (3.2×) | **1.23 s** (3.5×) | **1.37 s** (3.1×) |
+| [auto_route](https://github.com/Milad-Akarie/auto_route_library) | 18 | 234 | 4.21 s | **2.05 s** (2.1×) | **1.73 s** (2.4×) | **2.16 s** (1.9×) |
+| [flutter_map](https://github.com/fleaflet/flutter_map) | 26 | 160 | 4.07 s | **1.77 s** (2.3×) | **1.30 s** (3.1×) | **2.04 s** (2.0×) |
+| [flutter_animate](https://github.com/gskinner/flutter_animate) | 28 | 52 | 3.44 s | **0.95 s** (3.6×) | **0.61 s** (5.7×) | **1.26 s** (2.7×) |
+| [flutter_bloc](https://github.com/felangel/bloc/tree/master/packages/flutter_bloc) | 9 | 94 | 2.42 s | **1.50 s** (1.6×) | **1.13 s** (2.1×) | **1.83 s** (1.3×) |
+
+### Sub-second edit loops with `--watch`
+
+Every time you save a file with `flutter test`, you pay for CLI boot, compilation, and process startup all over again. `hottest --watch` keeps the compiler and workers warm, compiles only the changed delta, and **hot-reloads straight into the running workers**.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="doc/benchmarks/watch-hot-reload-dark.svg">
+  <img alt="Edit to pass turnaround comparison between flutter test and hottest --watch hot reload" src="doc/benchmarks/watch-hot-reload-light.svg">
+</picture>
+
+### Where the speed actually comes from
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="doc/benchmarks/cache-and-stealing-dark.svg">
+  <img alt="Compile time by cache tier on fluent_ui and breaking the slow-file wall with work stealing on go_router" src="doc/benchmarks/cache-and-stealing-light.svg">
+</picture>
+
+---
+
+## Every Feature — And How Much Time It Saves
+
+Every piece of `hottest` exists to delete wasted seconds from your test loop:
+
+| Feature | Bottleneck eliminated | Measured time saved | Speedup |
+| --- | --- | ---: | ---: |
+| **Hot-reload `--watch` mode** | Full compile + process boot on every save | **1.49 – 5.49 s / save** | **2.6× – 8.8×** |
+| **Warm worker pool** | Spawning a new `flutter_tester` per test file | **0.97 – 3.02 s / run** | **1.5× – 2.3×** |
+| **Single entrypoint + incremental kernel** | Cold recompiling Flutter & pub packages every run | **3.35 – 4.28 s / run** | **6.7× – 330×** compile |
+| **Intra-file work stealing + longest-first** | One giant test file holding up every other CPU core | **up to 6.67 s / run** | **3.9×** vs slowest file |
+| **Virtual-root shared kernel cache** | Recompiling from scratch in new worktrees & CI | **3.32 – 3.68 s / run** | **6.9× – 7.0×** compile |
+| **Per-package kernel cache** | Cold compiles after `pubspec.lock` changes or new repos | **3.20 – 3.34 s / run** | **4.5× – 5.7×** compile |
+| **Failed-first ordering** | Waiting for passing files before re-running the red one | **1.98 – 5.55 s** to red | **4.0× – 4.9×** |
+| **Cached & parallel asset bundling** | Re-bundling unchanged `build/unit_test_assets` | **0.60 – 0.80 s / run** | **~30×** (`0 ms` wait) |
+| **Native AOT launcher + warm Dart VM** | `flutter` / `dart test` CLI boot & isolate startup | **1.30 – 3.01 s / run** | **3.5× – 3.6×** |
+
+### 1. Hot-Reload Watch Mode (`--watch`) — *saves 1.49 – 5.49 s on every save (up to 8.8×)*
+
+Keep `hottest --watch` running while you code. When you save any file — in your project, path dependencies, pub cache, or even the Flutter SDK — `hottest` compiles the diff incrementally and hot-reloads it directly into already-warm workers:
+
+- `flex_color_scheme` single file: `1.82 s` → **`207 ms`** (**8.8× faster**, saves **1.62 s** every save)
+- `fluent_ui` single file: `1.81 s` → **`320 ms`** (**5.7× faster**, saves **1.49 s** every save)
+- `go_router` single file: `2.21 s` → **`682 ms`** (**3.2× faster**, saves **1.53 s** every save)
+- `go_router` **entire 482-test suite**: `8.89 s` → **`3.40 s`** (**2.6× faster**, saves **5.49 s** every save)
+
+Constants hot-reload seamlessly; if a changed `final`/`var` initializer or structural edit can't hot-reload safely, `hottest` restarts the workers automatically.
+
+### 2. Warm Worker Pool — *saves 0.97 – 3.02 s per run (1.5× – 2.3× faster test execution)*
+
+`flutter test` boots a fresh `flutter_tester` OS process for every single `*_test.dart` file. With 30–100+ test files, you spend seconds just booting engines. `hottest` starts a small pool of warm `flutter_tester` (or Dart VM) workers once and streams tests to them, resetting Flutter's test settings (views, displays, `PlatformDispatcher`, surface size, image cache, `timeDilation`, `debugDefaultTargetPlatformOverride`) between files.
+
+Comparing `hottest --isolate-files` (fresh worker per file, same cached kernel) vs warm workers:
+
+- `go_router` (32 files): `5.62 s` → **`2.61 s`** (**2.16× faster**, saves **3.02 s**)
+- `fluent_ui` (46 files): `4.50 s` → **`2.22 s`** (**2.03× faster**, saves **2.28 s**)
+- `flex_color_scheme` (66 files): `2.89 s` → **`1.92 s`** (**1.50× faster**, saves **0.97 s**)
+- `flutter_animate` (28 files): `0.89 s` → **`0.60 s`** (**1.48× faster**, saves **0.29 s**)
+
+### 3. Single Entrypoint & Persistent Incremental Kernel Cache — *saves 3.35 – 4.28 s per run*
+
+`hottest` generates one combined entrypoint for all test files and compiles incrementally from the previous kernel — or skips compilation completely when nothing changed:
+
+- **Cold compile (no cache):** `4.29 s` (`fluent_ui`) · `3.88 s` (`go_router`)
+- **After a 1-line `lib/` edit:** **`0.64 s`** (**6.7× faster**, saves **3.66 s**) · **`0.53 s`** (**7.4× faster**, saves **3.35 s**)
+- **Unchanged sources (reruns / `--name` filters):** **`13 ms`** (**330× faster**, saves **4.28 s**) · **`13 ms`** (**298× faster**, saves **3.87 s**)
+
+### 4. Intra-File Work Stealing & Longest-First Scheduling — *saves up to 6.67 s on heavy files*
+
+In `flutter test`, one huge test file pins an entire run to a single CPU core. `hottest` schedules the longest files first using recorded timings, and the moment any worker goes idle, it **steals tests from the end of files still running** (skipping files whose `setUpAll` + `tearDownAll` or shared file state require single-worker execution, or where re-running setup would cost more than half the remaining time).
+
+- On `go_router`, `go_router_test.dart` alone takes **9.00 s** sequentially (forcing `flutter test` to an **8.89 s** wall time). `hottest` steals tests from it across warm workers and finishes **all 482 tests in 2.33 s** — **3.9× faster than that single file alone** (saving **6.67 s**).
+- Reusing recorded test timings from `~/.cache/hottest/kernel` shaves an additional **0.67 s** (`fluent_ui`) to **1.41 s** (`go_router`) off the test phase compared to running blind.
+
+### 5. Virtual-Root Shared Kernel Cache (`org-dartlang-root:///`) — *saves 3.32 – 3.68 s per fresh checkout or CI job*
+
+`hottest` maps project paths under a virtual root (`org-dartlang-root:///`) so compiled kernels contain zero checkout-specific filesystem paths. Create a new `git worktree`, clone into a fresh folder, or restore `~/.cache/hottest` in GitHub Actions — and your very first compile is already incremental:
+
+- `fluent_ui` fresh checkout compile: `4.29 s` → **`0.61 s`** (**7.0× faster**, saves **3.68 s**; total run `7.09 s` → **`2.97 s`**)
+- `go_router` fresh checkout compile: `3.88 s` → **`0.56 s`** (**6.9× faster**, saves **3.32 s**; total run `7.78 s` → **`3.29 s`**)
+
+Stack traces, compile errors, and test locations still print with real file paths.
+
+### 6. Per-Package Kernel Cache — *saves 3.20 – 3.34 s after `pubspec.lock` bumps or on brand-new projects*
+
+When a dependency upgrades in `pubspec.lock` — or you run `hottest` on a project for the first time — the project kernel invalidates, so `hottest` falls back to pre-compiled per-package kernels in `~/.cache/hottest/packages` (keyed by package version, transitive dependencies, SDK, and compile flags) and compiles only your own code:
+
+- `fluent_ui` compile from package cache: `4.29 s` → **`0.95 s`** (**4.5× faster**, saves **3.34 s**)
+- `go_router` compile from package cache: `3.88 s` → **`0.68 s`** (**5.7× faster**, saves **3.20 s**)
+
+Missing package kernels are populated asynchronously in a detached process after `hottest` exits locally, so you never wait for cache warming.
+
+### 7. Failed-First Ordering — *saves 1.98 – 5.55 s to first failure (up to 4.9× faster red signal)*
+
+When a test fails, `hottest` remembers it and puts failing files at the front of the queue on the next run:
+
+- `fluent_ui` (injected failure in the last file): `6.96 s` (`flutter test`) → **`1.42 s`** live failure signal (**4.9× faster**, saves **5.55 s**)
+- `go_router` (injected failure in the last file): `2.64 s` (`flutter test`) → **`0.65 s`** live failure signal (**4.0× faster**, saves **1.98 s**)
+
+### 8. Cached & Parallel Asset Bundling — *saves 0.60 – 0.80 s per run*
+
+`hottest` only rebuilds `build/unit_test_assets` when `pubspec.yaml`, `pubspec.lock`, or an asset changes — dropping asset prep from **`614 – 807 ms`** to **`13 – 26 ms`**, and running it in parallel with compilation (`0 ms` wait on cold compiles).
+
+### 9. Native AOT Launcher & Warm Pure-Dart Workers — *saves 1.30 – 3.01 s on small & Dart suites*
+
+From a checkout, `bin/hottest` compiles and runs a native AOT executable cached in `~/.cache/hottest`, eliminating CLI boot lag:
+
+- Single 3-test Flutter file (`go_router/test/error_page_test.dart`): `1.80 s` (`flutter test`) → **`0.50 s`** cached (**3.6× faster**, saves **1.30 s**) / **`1.00 s`** after edit (**1.8× faster**)
+- Pure Dart (`bloc`, 119 tests): `4.23 s` (`dart test`) → **`1.23 s`** cached (**3.5× faster**, saves **3.01 s**) / **`1.32 s`** after edit (**3.2× faster**)
+
+---
+
+## Try It in 10 Seconds
+
+Activate from this checkout with `dart pub global activate --source path .`, or use the pub.dev command below once the package is published.
+No changes to the target project's `pubspec.yaml` or test files are required.
 
 ```bash
-dart pub global activate shuttle
-shuttle                                   # all tests in test/
-shuttle --name="navigates"                # tests whose name contains it
-shuttle --watch --name="navigates"
-shuttle --check-static-state              # audit shared state
-shuttle --exclude=test/a_test.dart        # leave out files
-shuttle test/widgets test/a_test.dart     # only these files and directories
-shuttle --isolate-files                   # a fresh worker per file
-shuttle --flutter-command="puro flutter"  # another SDK
-shuttle --dart-define=FLAVOR=dev          # like flutter test
+dart pub global activate hottest
+cd my_flutter_app
+
+hottest                              # run all tests in test/
+hottest --watch                      # hot-reload tests on every save
+hottest --watch --name="checkout"    # sub-second TDD loop on matching tests
+hottest test/widgets test/a_test.dart
 ```
 
-The project needs no dependency on shuttle: the worker is copied next to the generated entrypoint and compiled with the project's packages.
-To pin its version for a team or CI, add it as a dev dependency with `dart pub add dev:shuttle` and run it with `dart run shuttle`.
-
-From a checkout of this repository, `bin/shuttle` starts shuttle as a native executable in `~/.cache/shuttle`, compiled with the `dart` on the `PATH` again after every change to shuttle or to that SDK.
-It starts in milliseconds, so a small package finishes before `dart test` has loaded.
-Link it into the `PATH`, for example `ln -s path/to/shuttle/bin/shuttle ~/.local/bin/shuttle`, after `dart pub get --directory=path/to/shuttle`.
-A project on a newer Dart than that `dart` relaunches shuttle as a native executable of that Dart.
-
-`shuttle --help` lists all options.
-It finds the project's packages in `.dart_tool/package_config.json` here or in a parent folder, so packages of a pub workspace work too.
-
-Flutter tests run with the Flutter SDK that pub get ran with, Dart tests with the Dart SDK that runs shuttle.
-Pick another one with one of these flags:
-
-- `--flutter-sdk=<folder>` or `--dart-sdk=<folder>`, the SDK itself.
-- `--flutter-binary=<path>` or `--dart-binary=<path>`, an executable that behaves like `flutter` or `dart`.
-- `--flutter-command=<command>` or `--dart-command=<command>`, split at spaces, like `puro flutter`.
-
-shuttle asks a `flutter` for its root with `--version --machine`, and a `dart` by running a script that prints where its VM lives.
-It refuses a Flutter SDK other than the one pub get ran with, since the packages would not compile with it.
-When that SDK's Dart is newer than the one running shuttle, shuttle runs again on it, so its analyzer knows the project's language.
-The packages for each Dart version are resolved once into `~/.cache/shuttle`.
-
-Every file is set up like `flutter test` does it.
-Its golden files compare next to the file, its closest `flutter_test_config.dart` wraps its tests, and `@TestOn` and `testOn` leave out tests for other platforms.
-`@Timeout`, `@Skip` and `@Tags` at the top of the file apply to its tests when they are literals.
-From `dart_test.yaml`, `timeout`, `test_on`, `skip` and the `skip` and `timeout` of `tags` apply.
-`retry`, `concurrency`, `paths` and presets are not read.
-A file that does not compile fails as `loading <file>`, and the other files still run.
-
-The runner bundles the assets into `build/unit_test_assets` with a trivial `flutter test` run, only when `pubspec.yaml`, the lockfile or an asset changed.
-In `--watch`, a changed asset restarts compiler and workers, which rebundles it.
-
-It finds `flutter_tester` for macOS, Linux and Windows hosts.
-CI runs it on macOS, Linux and Windows.
-
-## CI
-
-The flags follow `flutter test` and `dart test`:
+For maximum startup speed, run these commands from the checkout root to install the native launcher.
+The launcher caches the compiled executable in `~/.cache/hottest`.
 
 ```bash
-shuttle \
-  --total-shards=4 --shard-index=0 \
-  --test-randomize-ordering-seed=random \
-  --file-reporter=json:build/reports/tests.json \
-  --file-reporter=junit:build/reports/tests.xml \
-  --coverage
+dart pub get
+ln -s "$PWD/bin/hottest" ~/.local/bin/hottest
 ```
 
-- `--total-shards` and `--shard-index` split the selected tests round-robin, so every shard gets a similar mix.
-- `--test-randomize-ordering-seed` shuffles files and their tests instead of running the longest files first, and prints the seed to rerun the same order.
-- `--file-reporter=json:<path>` writes the event protocol of `dart test --reporter json`, with the line of every test.
-  `--file-reporter=junit:<path>` writes JUnit XML.
-  Both list a failure with its output.
-- `--coverage` writes the line coverage of the project's `lib/` to `coverage/lcov.info`, `--coverage-path` elsewhere.
-  It is collected from every worker before it exits.
+### Faster CI in 4 Lines
 
-A worker runs one test binding, and Flutter runs a binding only on the root isolate.
-When a test file installs another binding than the files before it, for example `testWidgets` next to a custom binding, the worker leaves the file out.
-Those files get their own workers, and the workers are split between the bindings by the time their tests took last time.
-A binding that runs out of tests hands its workers to the others.
+Cache `~/.cache/hottest` keyed by `pubspec.lock` so fresh CI runners inherit your virtual-root kernel, per-package kernels, and test timing profile:
 
-### Kernel cache
-
-After each compile the kernel goes to `~/.cache/shuttle/kernel`, one per SDK, compile options and `pubspec.lock`, with the timings of the run.
-A build directory without a kernel starts from it, and only the files whose content changed compile, in 1 to 2 seconds.
-That covers a fresh CI checkout, a worktree and a new clone alike: the compiler knows the project's files by their place below a virtual root, `org-dartlang-root:///test/a_test.dart`, so the kernel holds no path of the checkout.
-The root is the lowest directory that holds the project and its relative path dependencies.
-Stack traces, compile errors and test locations print with the real paths.
-A test that reads the URI of a stack frame itself sees the virtual one, like spot's timeline for the lines of the test files.
-`--watch` compiles with the real paths.
-Cache the directory on CI like the pub cache, keyed by the lockfile, for example with `actions/cache` on `~/.cache/shuttle`.
-The four newest kernels stay, a few hundred megabytes each.
-
-A changed `pubspec.lock` has no kernel yet, and the compiler drops a kernel as a whole when one of its packages moved to another version.
-That compile, and the first one of another project, starts from the package kernels in `~/.cache/shuttle/packages` instead: one kernel per hosted or SDK package, valid as long as the package, everything it depends on, the SDK and the compile options are the same.
-The compile then reads them and compiles only the project and its path dependencies, about 2 to 4 seconds instead of 10 to 15.
-When a package has no kernel yet, a compile of the whole program split by package caches the missing ones.
-It runs in a process of its own once shuttle exited, so nobody waits for it, and it logs to `build/shuttle/cache_packages.log`.
-On CI, where `CI` is set, it runs next to the tests and shuttle waits for it, since the cache is saved right after the tests.
-It runs there only when the job restored kernels into `~/.cache/shuttle`, a job that keeps no cache would compile them for nothing.
-They take up to 4 GB, the least recently used go first.
-
-## Where the time goes
-
-Without a terminal, shuttle prints its phases and the summed wall and CPU time of the tests.
-A test with much less CPU than wall time waits in real time, for `Future.delayed`, `runAsync` or real I/O, and fake time would end it at once.
-
-`SHUTTLE_PROFILE=<dir>` writes `tests.json` with every test's time, CPU time, worker and output, and a CPU profile per worker.
-The profile holds the last samples of each worker, by function, as `self` and `inclusive` counts.
-
-## Tests that depend on other tests
-
-Workers reuse their isolate, so state one test leaves behind is still there for the next.
-A test that fails in a shared worker and passes in a fresh one gets a report like this:
-
-```text
-⚠ failed after other tests in a shared worker, passed in a fresh one: settings_test.dart opens settings
-  Static fields that differ in the worker it failed in, compared to the fresh one:
-  reassigned  test/helpers/server.dart requestCount: _Smi 0 -> _Smi 3
-  Variables the tests of its file share:
-    test/settings_test.dart:7 calls is created once and changed by a test or setUp (line 9), the change stays for the next test
+```yaml
+- uses: actions/cache@v4
+  with:
+    path: ~/.cache/hottest
+    key: hottest-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
+    restore-keys: hottest-${{ runner.os }}-
+- run: dart pub global activate hottest
+- run: hottest --file-reporter=junit:build/reports/tests.xml
 ```
 
-- The static fields come from both workers, read through the VM service right after the test ran.
-  Values compare by shape, because object identities differ between processes: primitives by value, collections by length, objects by type.
-- The variables come from reading the test file: variables in `main()` or a `group()` that `setUpAll` or a test assigns, or a test changes, without a reset in `setUp`, `tearDown` or `addTearDown`.
+CI flags match `flutter test` / `dart test`: `--total-shards`, `--shard-index`, `--test-randomize-ordering-seed`, `--file-reporter=json:<path>`, `--file-reporter=junit:<path>`, `--coverage`, `--dart-define`, `--flutter-command="puro flutter"`. Run `hottest --help` for the full list.
 
-### Files that set up once
+---
 
-A file with a `setUpAll` that is taken down again, by a `tearDownAll` or an `addTearDown`, runs in one worker, in order.
-So does a file with an object that `main()` creates and its tests change.
-The worker records the tear down while it declares and runs the file, so one registered in a function the `setUpAll` calls counts too.
-Split over workers, every worker would set it up again: a second database on the same port, or a precompile in each.
+## Keeping Warm Workers Honest
 
-When that made the run longer, because a worker had nothing to do while such a file still had tests, the run says so:
+Because workers reuse isolates across tests, state a test leaks into globals or singletons can affect later tests. `hottest` handles this automatically without sacrificing speed:
 
-```text
-⚠ 2 files could not run in parallel
-  Their tests share what is set up once, so each file ran in one worker
-  while other workers had nothing to do.
+- **Automatic isolated replay:** any failed test is replayed in a fresh worker. If it passes there, `hottest` marks it flaky, the run still passes, and it prints the exact static fields and shared file variables that leaked.
+- **Audit your suite:** `hottest --check-static-state` scans for mutated static fields and shared test variables across the whole suite.
+- **Escape hatch:** `hottest --isolate-files` gives every file a fresh worker like `flutter test` while still keeping `hottest`'s kernel caches and warm startup.
+- **Compatibility:** supports `flutter_test_config.dart`, golden comparisons, `@TestOn`/`@Timeout`/`@Skip`/`@Tags`, `dart_test.yaml`, pub workspaces, multiple custom test bindings, and macOS, Linux, and Windows.
 
-  test/api_test.dart:12  takes down after its last test what it set up
-  test/cart_test.dart:8  cart is created once and changed by the tests
+---
 
-  ✓ Fine for a resource the tests share on purpose, like a database.
-  → Otherwise set up in each test, and the file runs in parallel again.
-```
+## Why This Exists
 
-That is right for a resource the tests share on purpose.
-Where it only saved writing the set up twice, move it into the tests or a function they call, and the file runs in parallel again.
-A variable each test assigns itself does not count, like a server every test starts and `tearDown` closes.
-Neither does a `setUpAll` that nothing takes down, like one that sets a flag: it could as well be code in `main()`, so its tests run in any worker.
+`hottest` is an experiment — and a proof of concept. Flutter developers lose hours every week waiting on `flutter test` to boot processes, recompile unchanged packages, and wait on single-threaded straggler files.
 
-### Flutter's settings
+You shouldn't need a third-party test runner to get sub-second watch loops, warm workers, cross-worktree kernel caches, or intra-file work stealing. **I'd love to see the best parts of `hottest` upstreamed into the official `flutter test` and `dart test` runners.** Until then, give it a spin, try it on your own suites, and open an issue with your numbers or ideas.
 
-Before the first test of a file, a worker puts back what tests set and `flutter_test` leaves in place.
-The file then starts like in a process of its own, as it does in `flutter test`:
+---
 
-- the size, pixel ratio, padding and insets of views and displays
-- locale, text scale, brightness and every other test value of the platform dispatcher
-- a surface size set with `setSurfaceSize`
-- the image cache
-- `debugDefaultTargetPlatformOverride` and `timeDilation`, which a plain `test()` can leave set
+<details>
+<summary><strong>Benchmark Methodology &amp; Hardware Details</strong></summary>
 
-Nothing is reset between the tests of one file, so a size set in `setUpAll` stays for the file.
-A worker that comes back to a file after tests of another one resets again, unless the file had changed a setting itself.
+- **Machine:** Apple M5 Max (18 logical CPUs, 64 GiB RAM), macOS 26.5 (`25F71`)
+- **SDK:** Flutter 3.50.1 (stable) · Dart 3.14.0 (`macos_arm64`)
+- **Method:** Strictly sequential execution (one command at a time, zero CPU contention), median of 3 timed runs per scenario (median of 5 saves for single-file `--watch` hot-reload measurements), 231 total timed trials. Every full-suite run verified exit code `0` and identical passed/skipped test counts between `flutter test`/`dart test` and `hottest`.
+- **Benchmarked commits:** `fluent_ui@814bcd9`, `go_router@105a874`, `flex_color_scheme@c4a8179`, `auto_route@1505c67`, `flutter_animate@62c1204`, `flutter_map@2461d1e`, `flutter_bloc@654f15a`, `bloc@654f15a`.
+- **"After `lib/` edit":** A real 1-line edit in a library file imported by the tests (verified via `--verbose` to trigger incremental frontend compilation).
+- **Phase profiling:** `hottest --verbose` and `HOTTEST_PROFILE=<dir>` were used to isolate compile tiers, worker startup, asset bundling, and per-file test durations.
 
-Out of reach: mock handlers of platform channels, which Flutter cannot list or clear, and the state of plugins and of the app's own singletons.
-
-`--check-static-state` audits the whole suite instead: every static field the tests changed in any worker, and the shared variables of every test file.
-Fields the harness resets for every test on purpose go in `test/static_state_ignore.txt`, one prefix of the qualified name per line.
-
-Both checks are shallow: a change deep inside an object graph is invisible.
-
-A suite built on singletons, which every file sets up its own way, needs `--isolate-files`.
-Each file then runs in a fresh worker of its own, like `flutter test` runs it, while the next one starts.
-It keeps the compile cache and the warm start, but runs the files of a worker one after another.
+</details>

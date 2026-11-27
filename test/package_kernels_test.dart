@@ -1,4 +1,4 @@
-import 'package:shuttle/src/package_kernels.dart';
+import 'package:hottest/src/package_kernels.dart';
 import 'package:test/test.dart';
 
 void main() {
@@ -86,5 +86,35 @@ void main() {
     });
     expect(graph['app']!.dependencies, ['a', 'test']);
     expect(graph['a']!.version, '2.0.0');
+  });
+
+  test('a workspace member reaches only the packages of its own graph', () {
+    final graph = {
+      'packages': [
+        {
+          'name': 'dart_pkg',
+          'dependencies': ['meta'],
+          'devDependencies': ['test'],
+        },
+        {
+          'name': 'flutter_pkg',
+          'dependencies': ['flutter'],
+          'devDependencies': ['flutter_test'],
+        },
+        {
+          'name': 'test',
+          'dependencies': ['meta'],
+        },
+        {
+          'name': 'meta',
+          'dependencies': <String>[],
+          // Not the root's: a dependency's dev dependencies are not followed.
+          'devDependencies': ['flutter_test'],
+        },
+      ],
+    };
+    expect(reaches(graph, 'dart_pkg', 'flutter_test'), isFalse);
+    expect(reaches(graph, 'flutter_pkg', 'flutter_test'), isTrue);
+    expect(reaches(graph, 'dart_pkg', 'meta'), isTrue);
   });
 }

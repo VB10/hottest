@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="584" viewBox="0 0 860 584" role="img">
+  <rect x="0.5" y="0.5" width="859" height="583" rx="12" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+  <text x="24" y="34" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#f0f6fc">Full Test Suite Wall Time — flutter test / dart test vs hottest</text>
+  <text x="24" y="54" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" fill="#9ca3af">Lower is better · Median of 3 runs · Apple M5 Max (18-core), Flutter 3.50.1, Dart 3.14.0</text>
+  <rect x="24" y="65" width="11" height="11" rx="3" fill="#484f58"/>
+  <text x="40" y="74" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500" fill="#9ca3af">flutter test / dart test</text>
+  <rect x="216.0" y="65" width="11" height="11" rx="3" fill="#38bdf8"/>
+  <text x="232.0" y="74" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500" fill="#9ca3af">hottest (after 1-line lib/ edit)</text>
+  <rect x="460.0" y="65" width="11" height="11" rx="3" fill="#34d399"/>
+  <text x="476.0" y="74" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500" fill="#9ca3af">hottest (cached kernel)</text>
+  <line x1="188.0" y1="86" x2="188.0" y2="544" stroke="#21262d" stroke-width="1"/>
+  <text x="188.0" y="568" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#8b949e">0s</text>
+  <line x1="300.0" y1="86" x2="300.0" y2="544" stroke="#21262d" stroke-width="1"/>
+  <text x="300.0" y="568" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#8b949e">2s</text>
+  <line x1="412.0" y1="86" x2="412.0" y2="544" stroke="#21262d" stroke-width="1"/>
+  <text x="412.0" y="568" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#8b949e">4s</text>
+  <line x1="524.0" y1="86" x2="524.0" y2="544" stroke="#21262d" stroke-width="1"/>
+  <text x="524.0" y="568" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#8b949e">6s</text>
+  <line x1="636.0" y1="86" x2="636.0" y2="544" stroke="#21262d" stroke-width="1"/>
+  <text x="636.0" y="568" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#8b949e">8s</text>
+  <line x1="748.0" y1="86" x2="748.0" y2="544" stroke="#21262d" stroke-width="1"/>
+  <text x="748.0" y="568" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#8b949e">10s</text>
+  <text x="174" y="113" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#f0f6fc">fluent_ui</text>
+  <text x="174" y="128" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#8b949e">46 files · 445 tests</text>
+  <rect x="188" y="96" width="505.7" height="11" rx="3" fill="#484f58"/>
+  <text x="699.7" y="105.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#8b949e">9.03s</text>
+  <rect x="188" y="110" width="173.5" height="11" rx="3" fill="#38bdf8"/>
+  <text x="367.5" y="119.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#7dd3fc">3.10s</text>
+  <rect x="188" y="124" width="136.5" height="11" rx="3" fill="#34d399"/>
+  <text x="330.5" y="133.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#6ee7b7">2.44s</text>
+  <rect x="768" y="104" width="68" height="24" rx="12" fill="#064e3b" stroke="#059669" stroke-width="1"/>
+  <text x="802" y="120" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#6ee7b7">3.7×</text>
+  <line x1="24" y1="144" x2="836" y2="144" stroke="#21262d" stroke-width="1" stroke-dasharray="2,3"/>
+  <text x="174" y="169" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#f0f6fc">go_router</text>
+  <text x="174" y="184" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#8b949e">32 files · 482 tests</text>
+  <rect x="188" y="152" width="497.9" height="11" rx="3" fill="#484f58"/>
+  <text x="691.9" y="161.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#8b949e">8.89s</text>
+  <rect x="188" y="166" width="175.1" height="11" rx="3" fill="#38bdf8"/>
+  <text x="369.1" y="175.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#7dd3fc">3.13s</text>
+  <rect x="188" y="180" width="146.0" height="11" rx="3" fill="#34d399"/>
+  <text x="340.0" y="189.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#6ee7b7">2.61s</text>
+  <rect x="768" y="160" width="68" height="24" rx="12" fill="#064e3b" stroke="#059669" stroke-width="1"/>
+  <text x="802" y="176" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#6ee7b7">3.4×</text>
+  <line x1="24" y1="200" x2="836" y2="200" stroke="#21262d" stroke-width="1" stroke-dasharray="2,3"/>
+  <text x="174" y="225" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#f0f6fc">flex_color_scheme</text>
+  <text x="174" y="240" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#8b949e">66 files · 2,383 tests</text>
+  <rect x="188" y="208" width="443.7" height="11" rx="3" fill="#484f58"/>
+  <text x="637.7" y="217.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#8b949e">7.92s</text>
+  <rect x="188" y="222" width="156.0" height="11" rx="3" fill="#38bdf8"/>
+  <text x="350.0" y="231.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#7dd3fc">2.79s</text>
+  <rect x="188" y="236" width="109.7" height="11" rx="3" fill="#34d399"/>
+  <text x="303.7" y="245.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#6ee7b7">1.96s</text>
+  <rect x="768" y="216" width="68" height="24" rx="12" fill="#064e3b" stroke="#059669" stroke-width="1"/>
+  <text x="802" y="232" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#6ee7b7">4.0×</text>
+  <line x1="24" y1="256" x2="836" y2="256" stroke="#21262d" stroke-width="1" stroke-dasharray="2,3"/>
+  <text x="174" y="281" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#f0f6fc">bloc (pure Dart)</text>
+  <text x="174" y="296" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#8b949e">6 files · 119 tests</text>
+  <rect x="188" y="264" width="237.1" height="11" rx="3" fill="#484f58"/>
+  <text x="431.1" y="273.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#8b949e">4.23s</text>
+  <rect x="188" y="278" width="74.0" height="11" rx="3" fill="#38bdf8"/>
+  <text x="268.0" y="287.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#7dd3fc">1.32s</text>
+  <rect x="188" y="292" width="68.7" height="11" rx="3" fill="#34d399"/>
+  <text x="262.7" y="301.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#6ee7b7">1.23s</text>
+  <rect x="768" y="272" width="68" height="24" rx="12" fill="#064e3b" stroke="#059669" stroke-width="1"/>
+  <text x="802" y="288" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#6ee7b7">3.5×</text>
+  <line x1="24" y1="312" x2="836" y2="312" stroke="#21262d" stroke-width="1" stroke-dasharray="2,3"/>
+  <text x="174" y="337" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#f0f6fc">auto_route</text>
+  <text x="174" y="352" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#8b949e">18 files · 234 tests</text>
+  <rect x="188" y="320" width="235.7" height="11" rx="3" fill="#484f58"/>
+  <text x="429.7" y="329.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#8b949e">4.21s</text>
+  <rect x="188" y="334" width="114.6" height="11" rx="3" fill="#38bdf8"/>
+  <text x="308.6" y="343.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#7dd3fc">2.05s</text>
+  <rect x="188" y="348" width="97.0" height="11" rx="3" fill="#34d399"/>
+  <text x="291.0" y="357.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#6ee7b7">1.73s</text>
+  <rect x="768" y="328" width="68" height="24" rx="12" fill="#064e3b" stroke="#059669" stroke-width="1"/>
+  <text x="802" y="344" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#6ee7b7">2.4×</text>
+  <line x1="24" y1="368" x2="836" y2="368" stroke="#21262d" stroke-width="1" stroke-dasharray="2,3"/>
+  <text x="174" y="393" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#f0f6fc">flutter_map</text>
+  <text x="174" y="408" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#8b949e">26 files · 160 tests</text>
+  <rect x="188" y="376" width="227.7" height="11" rx="3" fill="#484f58"/>
+  <text x="421.7" y="385.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#8b949e">4.07s</text>
+  <rect x="188" y="390" width="99.1" height="11" rx="3" fill="#38bdf8"/>
+  <text x="293.1" y="399.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#7dd3fc">1.77s</text>
+  <rect x="188" y="404" width="72.6" height="11" rx="3" fill="#34d399"/>
+  <text x="266.6" y="413.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#6ee7b7">1.30s</text>
+  <rect x="768" y="384" width="68" height="24" rx="12" fill="#064e3b" stroke="#059669" stroke-width="1"/>
+  <text x="802" y="400" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#6ee7b7">3.1×</text>
+  <line x1="24" y1="424" x2="836" y2="424" stroke="#21262d" stroke-width="1" stroke-dasharray="2,3"/>
+  <text x="174" y="449" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#f0f6fc">flutter_animate</text>
+  <text x="174" y="464" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#8b949e">28 files · 52 tests</text>
+  <rect x="188" y="432" width="192.5" height="11" rx="3" fill="#484f58"/>
+  <text x="386.5" y="441.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#8b949e">3.44s</text>
+  <rect x="188" y="446" width="53.0" height="11" rx="3" fill="#38bdf8"/>
+  <text x="247.0" y="455.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#7dd3fc">0.95s</text>
+  <rect x="188" y="460" width="34.0" height="11" rx="3" fill="#34d399"/>
+  <text x="228.0" y="469.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#6ee7b7">0.61s</text>
+  <rect x="768" y="440" width="68" height="24" rx="12" fill="#064e3b" stroke="#059669" stroke-width="1"/>
+  <text x="802" y="456" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#6ee7b7">5.7×</text>
+  <line x1="24" y1="480" x2="836" y2="480" stroke="#21262d" stroke-width="1" stroke-dasharray="2,3"/>
+  <text x="174" y="505" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#f0f6fc">flutter_bloc</text>
+  <text x="174" y="520" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#8b949e">9 files · 94 tests</text>
+  <rect x="188" y="488" width="135.3" height="11" rx="3" fill="#484f58"/>
+  <text x="329.3" y="497.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#8b949e">2.42s</text>
+  <rect x="188" y="502" width="84.1" height="11" rx="3" fill="#38bdf8"/>
+  <text x="278.1" y="511.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#7dd3fc">1.50s</text>
+  <rect x="188" y="516" width="63.3" height="11" rx="3" fill="#34d399"/>
+  <text x="257.3" y="525.5" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#6ee7b7">1.13s</text>
+  <rect x="768" y="496" width="68" height="24" rx="12" fill="#064e3b" stroke="#059669" stroke-width="1"/>
+  <text x="802" y="512" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#6ee7b7">2.1×</text>
+</svg>

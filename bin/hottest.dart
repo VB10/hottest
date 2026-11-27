@@ -1,4 +1,4 @@
-// shuttle, a test runner for Flutter.
+// hottest, a test runner for Flutter.
 //
 // Replaces `flutter test`:
 // - Compiles one entrypoint holding every test file, and only when a source
@@ -22,7 +22,7 @@
 //   the selected tests.
 // - Bundles the assets into build/unit_test_assets when they changed.
 //
-// Run from the root of the project, `shuttle --help` lists the options.
+// Run from the root of the project, `hottest --help` lists the options.
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
@@ -31,31 +31,73 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:math';
 
-import 'package:shuttle/src/coverage.dart';
-import 'package:shuttle/src/cpu_profile.dart';
-import 'package:shuttle/src/dart_version.dart';
-import 'package:shuttle/src/file_scheduler.dart';
-import 'package:shuttle/src/flutter_reset.dart';
-import 'package:shuttle/src/package_kernels.dart';
-import 'package:shuttle/src/processors.dart';
-import 'package:shuttle/src/progress.dart';
-import 'package:shuttle/src/retained_initializers.dart';
-import 'package:shuttle/src/shared_test_variables.dart';
-import 'package:shuttle/src/snapshot.dart';
-import 'package:shuttle/src/static_state.dart';
-import 'package:shuttle/src/test_config.dart';
-import 'package:shuttle/src/test_on.dart';
-import 'package:shuttle/src/test_report.dart';
-import 'package:shuttle/src/virtual_root.dart';
+import 'package:hottest/src/coverage.dart';
+import 'package:hottest/src/cpu_profile.dart';
+import 'package:hottest/src/dart_version.dart';
+import 'package:hottest/src/file_scheduler.dart';
+import 'package:hottest/src/flutter_reset.dart';
+import 'package:hottest/src/native_assets.dart';
+import 'package:hottest/src/package_kernels.dart';
+import 'package:hottest/src/processors.dart';
+import 'package:hottest/src/progress.dart';
+import 'package:hottest/src/retained_initializers.dart';
+import 'package:hottest/src/shared_test_variables.dart';
+import 'package:hottest/src/snapshot.dart';
+import 'package:hottest/src/static_state.dart';
+import 'package:hottest/src/test_config.dart';
+import 'package:hottest/src/test_on.dart';
+import 'package:hottest/src/test_report.dart';
+import 'package:hottest/src/virtual_root.dart';
 import 'package:vm_service/vm_service.dart' as vm;
 import 'package:vm_service/vm_service_io.dart' as vm_io;
 
-const _protocolPrefix = '\u0001SHUTTLE ';
-const _outDir = 'build/shuttle';
-const _hardTimeout = Duration(seconds: 90);
+const _protocolPrefix = '\u0001HOTTEST ';
+const _outDir = 'build/hottest';
 
-/// Failures in more files than this are not state of earlier tests but a
-/// broken build. Each file replays in one fresh worker.
+/// How long after its own timeout a test that still did not end gets its
+/// worker killed: it blocks the isolate, so its timeout can't fire.
+const _hardTimeoutGrace = Duration(seconds: 30);
+
+String _hungMessage(Duration limit) {
+  return 'hung: still running after ${formatDuration(limit)}, so it blocks its worker, which was killed';
+}
+
+/// Waits for [result] of a test with [timeoutMs], see [_Declaration], and
+/// calls [onHang] for the result when it blocks its worker past the grace.
+///
+/// In a shared worker, [sharedLimit] ends it sooner: a test that hangs there
+/// mostly hangs on state earlier files left behind, and its fresh worker
+/// gets the whole timeout.
+Future<_Result> _untilHung(
+  Future<_Result> result,
+  int? timeoutMs,
+  _Result Function(Duration limit) onHang, {
+  Duration? sharedLimit,
+}) {
+  Duration? limit;
+  if (timeoutMs != null) {
+    limit = Duration(milliseconds: timeoutMs) + _hardTimeoutGrace;
+  }
+  if (sharedLimit != null && (limit == null || sharedLimit < limit)) {
+    limit = sharedLimit;
+  }
+  if (limit == null) {
+    // Like flutter test, a test without a timeout may run forever.
+    return result;
+  }
+  final hangsAfter = limit;
+  return result.timeout(hangsAfter, onTimeout: () => onHang(hangsAfter));
+}
+
+/// How long a test with [knownMs] from an earlier run may take in a shared
+/// worker: 30 seconds like the default timeout of `dart test`, or four times
+/// as long as it took before.
+Duration _sharedLimit(int? knownMs) {
+  return Duration(milliseconds: max(30000, 4 * (knownMs ?? 0)));
+}
+
+/// Failed tests whose static state the run reads right after they failed,
+/// to compare with a fresh worker, as reading it takes a while.
 const _maxReplays = 20;
 const _ignoreFile = 'test/static_state_ignore.txt';
 
@@ -63,14 +105,14 @@ const _ignoreFile = 'test/static_state_ignore.txt';
 final String _packageConfigPath = _findUp('.dart_tool/package_config.json');
 
 /// Where workers write their CPU samples, see [CpuProfiler].
-final String? _profileDir = Platform.environment['SHUTTLE_PROFILE'];
+final String? _profileDir = Platform.environment['HOTTEST_PROFILE'];
 
-/// The sources of shuttle, which a snapshot or native executable runs apart
+/// The sources of hottest, which a snapshot or native executable runs apart
 /// from, so its launcher says where they are. `dart pub global run` and
 /// `dart run` start a snapshot elsewhere, their package config knows them.
-final String shuttleRoot =
-    Platform.environment['SHUTTLE_ROOT'] ??
-    switch (Isolate.resolvePackageUriSync(Uri.parse('package:shuttle/'))) {
+final String hottestRoot =
+    Platform.environment['HOTTEST_ROOT'] ??
+    switch (Isolate.resolvePackageUriSync(Uri.parse('package:hottest/'))) {
       final lib? => Directory.fromUri(lib).parent.path,
       null => File.fromUri(Platform.script).parent.parent.path,
     };
@@ -108,7 +150,7 @@ String _findUp(String path) {
 const _usage = '''
 Runs the tests of a Flutter or Dart project in warm workers.
 
-Usage: shuttle [options] [test/paths...]
+Usage: hottest [options] [test/paths...]
 
 Run it in the project, after pub get. Without paths it runs test/.
 
@@ -125,6 +167,8 @@ Run
   --workers=<n>                 Workers to start, by default 3 per 4 cores.
   --isolate-files               A fresh worker per file, like flutter test.
   --fresh-worker-per-test       A fresh worker per test.
+  --allow-network               Let tests reach the network, which they can't
+                                by default. Widget tests keep Flutter's mock.
   --check-static-state          Report static state that tests leave behind.
   --dart-define=<KEY=value>     Like flutter test, repeatable.
   --no-asserts                  Compile and run without asserts.
@@ -174,11 +218,11 @@ Future<void> main(List<String> args) async {
   }
 }
 
-/// The arguments shuttle runs with, to start it again for the package
+/// The arguments hottest runs with, to start it again for the package
 /// kernels.
 List<String> _args = const [];
 
-/// Makes shuttle fill the package kernels once the process with that id
+/// Makes hottest fill the package kernels once the process with that id
 /// exited, see [_fillPackageKernelsInBackground].
 const _fillAfterFlag = '--fill-package-kernels-after';
 
@@ -195,14 +239,14 @@ Future<void> _fillPackageKernelsInBackground() async {
     ..._args,
     '$_fillAfterFlag=$pid',
   ];
-  // A detached process keeps the stdout of this one, so `shuttle | tee`
+  // A detached process keeps the stdout of this one, so `hottest | tee`
   // would wait for it. Its own goes to a log instead.
   final log = File('$_outDir/cache_packages.log').absolute.path;
   await Process.start(
     '/bin/sh',
     ['-c', 'exec "\$@" </dev/null >"$log" 2>&1', 'sh', executable, ...arguments],
     mode: ProcessStartMode.detached,
-    environment: {'SHUTTLE_RELAUNCHED': 'true'},
+    environment: {'HOTTEST_RELAUNCHED': 'true'},
   );
 }
 
@@ -221,15 +265,15 @@ Future<void> _fillPackageKernelsAfter(int parent, _Options options) async {
   )?.fill(sdk, options, entry: File('$_outDir/entry.dart'), sources: sources.readAsLinesSync());
 }
 
-/// Runs shuttle again on the project's Dart when it is newer than the one
+/// Runs hottest again on the project's Dart when it is newer than the one
 /// running now, and returns its exit code, or null to run here.
 ///
 /// The analyzer that reads the tests and globals then knows every feature of
-/// the project's language. Pub resolves shuttle once per Dart version, so
+/// the project's language. Pub resolves hottest once per Dart version, so
 /// each gets the newest analyzer it supports. An older Dart needs no
 /// relaunch, a newer analyzer reads its code as well.
 Future<int?> _relaunchOnNewerDart(_Sdk sdk, List<String> args) async {
-  if (Platform.environment.containsKey('SHUTTLE_RELAUNCHED')) {
+  if (Platform.environment.containsKey('HOTTEST_RELAUNCHED')) {
     return null;
   }
   final version = File('${sdk.dartSdk}/version').readAsStringSync().trim();
@@ -238,38 +282,38 @@ Future<int?> _relaunchOnNewerDart(_Sdk sdk, List<String> args) async {
   }
   final dart = '${sdk.dartSdk}/bin/dart';
   final home = Platform.environment['HOME'] ?? Directory.systemTemp.path;
-  // One per checkout of shuttle, each resolves its own sources.
-  final checkout = shuttleRoot.hashCode.toRadixString(16);
-  final cache = Directory('$home/.cache/shuttle/dart-$version-$checkout')..createSync(recursive: true);
+  // One per checkout of hottest, each resolves its own sources.
+  final checkout = hottestRoot.hashCode.toRadixString(16);
+  final cache = Directory('$home/.cache/hottest/dart-$version-$checkout')..createSync(recursive: true);
   final packages = File('${cache.path}/.dart_tool/package_config.json');
-  final pubspec = File('$shuttleRoot/pubspec.yaml');
+  final pubspec = File('$hottestRoot/pubspec.yaml');
   final resolved = packages.existsSync() && packages.lastModifiedSync().isAfter(pubspec.lastModifiedSync());
   if (!resolved) {
-    stderr.writeln('Resolving shuttle for Dart $version');
+    stderr.writeln('Resolving hottest for Dart $version');
     File('${cache.path}/pubspec.yaml').writeAsStringSync('''
-name: shuttle_on_dart
+name: hottest_on_dart
 publish_to: none
 environment:
   sdk: ^$version
 dependencies:
-  shuttle:
-    path: ${jsonEncode(shuttleRoot)}
+  hottest:
+    path: ${jsonEncode(hottestRoot)}
 ''');
     var pubGet = await Process.run(dart, ['pub', 'get', '--offline'], workingDirectory: cache.path);
     if (pubGet.exitCode != 0) {
       pubGet = await Process.run(dart, ['pub', 'get'], workingDirectory: cache.path);
     }
     if (pubGet.exitCode != 0) {
-      throw _UsageException('Could not resolve shuttle for Dart $version:\n${pubGet.stderr}');
+      throw _UsageException('Could not resolve hottest for Dart $version:\n${pubGet.stderr}');
     }
   }
-  return runShuttleSnapshot(
+  return runHottestSnapshot(
     dart: dart,
-    shuttleRoot: shuttleRoot,
+    hottestRoot: hottestRoot,
     packages: packages.path,
-    snapshot: File('${cache.path}/shuttle'),
+    snapshot: File('${cache.path}/hottest'),
     args: args,
-    environment: {'SHUTTLE_RELAUNCHED': 'true'},
+    environment: {'HOTTEST_RELAUNCHED': 'true'},
     native: true,
   );
 }
@@ -313,7 +357,7 @@ typedef _SdkRequest = ({String flag, String value});
 /// Refuses a package config that an older or newer Dart resolved than the
 /// one in the Flutter SDK at [flutterRoot]. Its language versions of the
 /// SDK's own packages would be stale, and the compile fails far from the
-/// cause. flutter test runs pub get in that case, shuttle never does.
+/// cause. flutter test runs pub get in that case, hottest never does.
 void _checkResolvedWith(Map<dynamic, dynamic> config, String flutterRoot) {
   final resolvedWith = config['generatorVersion'] as String?;
   final versionFile = File('$flutterRoot/bin/cache/dart-sdk/version');
@@ -339,11 +383,16 @@ class _UsageException implements Exception {
 
 Future<int> _runOnce(_Options options) async {
   final total = Stopwatch()..start();
-  // Shuttle itself lives in the cache too, the kernels only after a run.
+  // Hottest itself lives in the cache too, the kernels only after a run.
   // Before this run stores its own, see where it fills the package kernels.
   final isCachePersisted = ['kernel', 'packages'].any((it) => Directory('$_cacheRoot/$it').existsSync());
   final sdk = _Sdk.locate(options.sdk);
   final phases = <String, int>{};
+  final hooks = Stopwatch()..start();
+  await _buildNativeAssets(sdk);
+  if (_nativeAssets != null) {
+    phases['build hooks'] = hooks.elapsedMilliseconds;
+  }
 
   var phase = Stopwatch()..start();
   final testFiles = _testFiles(options);
@@ -355,7 +404,18 @@ Future<int> _runOnce(_Options options) async {
   final dill = File('$_outDir/entry${options.dillSuffix}.dill');
   final fingerprintFile = File('${dill.path}.fingerprint');
   final sourcesFile = File('${dill.path}.sources');
-  final fingerprint = _fingerprint(sourcesFile);
+  final flags = _compileFlags(sdk, options).join(' ');
+  final isOtherFlags = fingerprintFile.existsSync() && fingerprintFile.readAsLinesSync().firstOrNull != flags;
+  if (isOtherFlags) {
+    // Compiled with other defines, whose constants an incremental compile
+    // from it would keep.
+    for (final file in [dill, sourcesFile, fingerprintFile]) {
+      if (file.existsSync()) {
+        file.deleteSync();
+      }
+    }
+  }
+  final fingerprint = _fingerprint(sourcesFile, _compileFlags(sdk, options));
   final upToDate =
       !options.forceCompile &&
       dill.existsSync() &&
@@ -391,7 +451,7 @@ Future<int> _runOnce(_Options options) async {
     broken = compiled.broken;
     await compiler.quit();
     sourcesFile.writeAsStringSync(compiler.sourcePaths.join('\n'));
-    fingerprintFile.writeAsStringSync(_fingerprint(sourcesFile)!);
+    fingerprintFile.writeAsStringSync(_fingerprint(sourcesFile, _compileFlags(sdk, options))!);
     kernelCache.store(dill);
     if (packageKernels != null && packageKernels.lacksKernels(compiler.sourcePaths)) {
       if (Platform.environment.containsKey('CI')) {
@@ -416,7 +476,7 @@ Future<int> _runOnce(_Options options) async {
   phases['wait for assets'] = phase.elapsedMilliseconds;
 
   phase = Stopwatch()..start();
-  final pool = _Pools(sdk, dill, options);
+  final pool = _Pools(sdk, dill, options, testFiles);
   final names = await pool.start();
   phases['workers ready'] = phase.elapsedMilliseconds;
 
@@ -510,7 +570,8 @@ Future<int> _runOnce(_Options options) async {
       '--isolate-files runs every file in a worker of its own, like flutter test.',
     );
   }
-  return failed + flaky == 0 ? 0 : 1;
+  // A flaky test passed in a fresh worker, the warning above says why.
+  return failed == 0 ? 0 : 1;
 }
 
 /// Keeps compiler and workers alive and hot reloads source changes.
@@ -538,6 +599,7 @@ Future<({String? filter, bool restart})> _watchSession(
   final sdk = _Sdk.locate(options.sdk);
   final packages = _PackageConfig.load();
   final dill = File('$_outDir/watch.dill');
+  await _buildNativeAssets(sdk);
   if (await _ensureTestAssets(sdk)) {
     stdout.writeln('bundled assets');
   }
@@ -545,7 +607,8 @@ Future<({String? filter, bool restart})> _watchSession(
   final assetDirectories = assetFiles.map((it) => File(it).parent.path).toSet();
 
   var phase = Stopwatch()..start();
-  final (:compiler, :entry, :broken) = await _compileTestFiles(sdk, dill, options, _testFiles(options));
+  final testFiles = _testFiles(options);
+  final (:compiler, :entry, :broken) = await _compileTestFiles(sdk, dill, options, testFiles);
   stdout.writeln('compiled in ${phase.elapsedMilliseconds}ms');
   // shortcut: a broken file stays out until the watcher restarts.
   _reportBroken(broken);
@@ -559,7 +622,7 @@ Future<({String? filter, bool restart})> _watchSession(
   };
 
   phase = Stopwatch()..start();
-  final pool = _Pools(sdk, dill, options);
+  final pool = _Pools(sdk, dill, options, testFiles);
   var names = await pool.start();
   stdout.writeln('${options.workers} workers ready in ${phase.elapsedMilliseconds}ms');
 
@@ -797,7 +860,7 @@ List<String> _ignoredStaticFields() {
   final file = File(_ignoreFile);
   final lines = file.existsSync() ? file.readAsLinesSync() : const <String>[];
   return [
-    // shuttle's own worker, which declares other files than a fresh one.
+    // hottest's own worker, which declares other files than a fresh one.
     '$_outDir/',
     ...lines.map((it) => it.trim()).where((it) => it.isNotEmpty && !it.startsWith('#')),
   ];
@@ -1007,6 +1070,7 @@ class _Options {
     required this.fileReporters,
     required this.coveragePath,
     required this.isolateFiles,
+    required this.allowNetwork,
     required this.sdk,
   });
 
@@ -1060,6 +1124,7 @@ class _Options {
       forceCompile: args.contains('--force-compile'),
       watch: watch,
       freshWorkerPerTest: args.contains('--fresh-worker-per-test'),
+      allowNetwork: args.contains('--allow-network'),
       checkStaticState: args.contains('--check-static-state'),
       verbose: args.contains('--verbose'),
       totalShards: totalShards,
@@ -1083,7 +1148,7 @@ class _Options {
       paths: () {
         for (final arg in args) {
           if (arg.startsWith('-') && !arg.startsWith('--')) {
-            throw _UsageException('Unknown option $arg, shuttle only takes long options like --name=');
+            throw _UsageException('Unknown option $arg, hottest only takes long options like --name=');
           }
         }
         final paths = args.where((it) => !it.startsWith('--')).toList();
@@ -1135,6 +1200,9 @@ class _Options {
   /// whose tests rely on a fresh isolate per file.
   final bool isolateFiles;
 
+  /// Tests may reach the network, see `_NoNetwork` in the worker.
+  final bool allowNetwork;
+
   /// The SDK to run with instead of the one the project's packages were
   /// resolved with: a Flutter or Dart SDK directory, a `flutter` or `dart`
   /// executable, or a command like `puro flutter`.
@@ -1156,7 +1224,7 @@ class _Sdk {
   /// For Flutter, the SDK the project's packages were resolved with, which
   /// `flutter pub get` records in the package config, whether it came from
   /// puro, fvm or the PATH. The `dart` on the PATH may belong to another
-  /// SDK. A Dart package runs on the SDK that runs shuttle.
+  /// SDK. A Dart package runs on the SDK that runs hottest.
   ///
   /// [requested] overrides it, see [_Options.sdk].
   factory _Sdk.locate(_SdkRequest? requested) {
@@ -1166,7 +1234,13 @@ class _Sdk {
     }
     final config = jsonDecode(file.readAsStringSync()) as Map;
     final packages = (config['packages'] as List).cast<Map>();
-    final isFlutterProject = packages.any((it) => it['name'] == 'flutter_test');
+    final graphFile = File('${file.parent.path}/package_graph.json');
+    final bool isFlutterProject;
+    if (graphFile.existsSync()) {
+      isFlutterProject = reaches(jsonDecode(graphFile.readAsStringSync()) as Map, _packageName(), 'flutter_test');
+    } else {
+      isFlutterProject = packages.any((it) => it['name'] == 'flutter_test');
+    }
     if (requested != null) {
       final sdk = _Sdk._resolve(requested);
       if (isFlutterProject && !sdk.isFlutter) {
@@ -1192,7 +1266,7 @@ class _Sdk {
     if (!isFlutterProject) {
       // A native executable is no Dart VM, its launcher says which SDK.
       return _Sdk.dart(
-        Platform.environment['SHUTTLE_DART_SDK'] ?? File(Platform.resolvedExecutable).parent.parent.path,
+        Platform.environment['HOTTEST_DART_SDK'] ?? File(Platform.resolvedExecutable).parent.parent.path,
       );
     }
     final flutterRoot = config['flutterRoot'] as String?;
@@ -1300,7 +1374,7 @@ final Map<String, String>? _testConfigEnvironment = () {
     return null;
   }
   final json = testConfigJson(file.readAsStringSync());
-  return json == null ? null : {'SHUTTLE_TEST_CONFIG': json};
+  return json == null ? null : {'HOTTEST_TEST_CONFIG': json};
 }();
 
 /// The test files to run, relative to the project.
@@ -1351,7 +1425,7 @@ Future<File> _writeEntry(List<String> testFiles, {required _Sdk sdk}) async {
   // The worker compiles with the project's packages, so the project needs no
   // dependency on this package.
   for (final name in const ['worker.dart', 'hybrid.dart']) {
-    final source = File('$shuttleRoot/lib/src/$name').readAsStringSync();
+    final source = File('$hottestRoot/lib/src/$name').readAsStringSync();
     _writeIfChanged(File('$_outDir/$name'), '$languageVersion\n$source');
   }
 
@@ -1360,7 +1434,7 @@ Future<File> _writeEntry(List<String> testFiles, {required _Sdk sdk}) async {
   final configs = <String, String?>{for (final file in testFiles) file: flutter ? _configOf(file) : null};
   final configAliases = {for (final (i, config) in configs.values.nonNulls.toSet().indexed) config: 'c$i'};
   final buffer = StringBuffer()
-    ..writeln('// GENERATED by shuttle')
+    ..writeln('// GENERATED by hottest')
     ..writeln(languageVersion)
     ..writeln("import 'worker.dart';")
     ..writeln("import 'package:test_api/scaffolding.dart' show Skip, Tags, Timeout;");
@@ -1431,7 +1505,8 @@ Future<File> _writeEntry(List<String> testFiles, {required _Sdk sdk}) async {
     // Files that are fine with the default binding declare on it, a file
     // that wants another one fails to install it, see declareFile.
     buffer
-      ..writeln("  if (Platform.environment['SHUTTLE_DEFAULT_BINDING'] == 'true') {")
+      ..writeln('  bindingType = () => flutter_foundation.BindingBase.debugBindingType()?.toString();')
+      ..writeln("  if (Platform.environment['HOTTEST_DEFAULT_BINDING'] == 'true') {")
       ..writeln('    TestWidgetsFlutterBinding.ensureInitialized();')
       ..writeln('  }');
   }
@@ -1479,16 +1554,46 @@ void _writeIfChanged(File file, String content) {
 /// Covers path dependencies, the pub cache and the Flutter SDK, as the
 /// compiler lists every source it read. A new test file changes the
 /// generated entrypoint, which is one of them.
-String? _fingerprint(File sourcesFile) {
+String? _fingerprint(File sourcesFile, List<String> compileFlags) {
   if (!sourcesFile.existsSync()) {
     return null;
   }
-  final paths = [...sourcesFile.readAsLinesSync(), _lockfilePath, _packageConfigPath];
+  final paths = [...sourcesFile.readAsLinesSync(), _lockfilePath, _packageConfigPath, ?_nativeAssets?.path];
   final inputs = [
+    // A hottest that compiles another way, or other defines.
+    compileFlags.join(' '),
     for (final path in paths)
       if (path.isNotEmpty) '$path:${_stamp(File(path))}',
   ];
   return inputs.join('\n');
+}
+
+/// Where the code assets of the packages' build hooks are, see
+/// [buildNativeAssets], null without build hooks.
+File? _nativeAssets;
+
+/// Runs the build hooks, like `dart test` and `flutter test` before they
+/// compile. Rewrites the file only when the assets moved, its time is part
+/// of the fingerprint of the compiled tests.
+Future<void> _buildNativeAssets(_Sdk sdk) async {
+  final file = File('$_outDir/native_assets.json');
+  final built = File('${file.path}.new');
+  final hasHooks = await buildNativeAssets(
+    dartExecutable: '${sdk.dartSdk}/bin/dart',
+    packageConfigPath: _packageConfigPath,
+    runPackage: _packageName(),
+    nativeAssetsFile: built,
+  );
+  if (!hasHooks) {
+    _nativeAssets = null;
+    return;
+  }
+  if (file.existsSync() && file.readAsStringSync() == built.readAsStringSync()) {
+    built.deleteSync();
+  } else {
+    built.renameSync(file.path);
+  }
+  _nativeAssets = file.absolute;
 }
 
 /// Size and modification time, or `missing` for a deleted file.
@@ -1558,7 +1663,7 @@ Future<bool> _ensureTestAssets(_Sdk sdk) async {
   // only after the bundle is written.
   const missing = '$_outDir/bundle_assets_only_test.dart';
   // Every flutter command migrates analysis_options.yaml, bundling the assets
-  // for shuttle must not change the project's files.
+  // for hottest must not change the project's files.
   final analysisOptions = File('analysis_options.yaml');
   final options = analysisOptions.existsSync() ? analysisOptions.readAsBytesSync() : null;
   final result = await Process.run(sdk.flutter, ['test', '--no-pub', missing]);
@@ -1574,6 +1679,7 @@ Future<bool> _ensureTestAssets(_Sdk sdk) async {
   if (!bundled || !output.contains('Does not exist')) {
     throw ProcessException(sdk.flutter, ['test', '--no-pub', missing], output, result.exitCode);
   }
+  fingerprintFile.parent.createSync(recursive: true);
   fingerprintFile.writeAsStringSync(_assetFingerprint());
   return true;
 }
@@ -1679,14 +1785,14 @@ Future<({_FrontendServer compiler, File entry, Map<String, String> broken})> _co
 }
 
 /// Kernel of an earlier compile of the project with the same dependencies, in
-/// `~/.cache/shuttle/kernel`, for a build directory without one: on CI, in a
+/// `~/.cache/hottest/kernel`, for a build directory without one: on CI, in a
 /// worktree, in a fresh clone.
 ///
 /// The frontend server starts from it and compiles the sources whose content
 /// changed, usually a few of the project's. The kernel holds no path of the
 /// checkout, see [VirtualRoot], so every checkout of the project shares it.
 /// After a change of the dependencies the compile starts from the package
-/// kernels instead, see [_PackageKernels]. Caching `~/.cache/shuttle` on CI,
+/// kernels instead, see [_PackageKernels]. Caching `~/.cache/hottest` on CI,
 /// next to the pub cache, keeps both there.
 class _KernelCache {
   _KernelCache(_Sdk sdk, _Options options) : _file = File(_kernelCachePath(sdk, options));
@@ -1760,7 +1866,7 @@ class _KernelCache {
   }
 }
 
-/// The kernel of each package in `~/.cache/shuttle/packages`, for a checkout
+/// The kernel of each package in `~/.cache/hottest/packages`, for a checkout
 /// that has no kernel of its own yet: a worktree, a fresh clone, another
 /// project on the same SDK.
 ///
@@ -1802,7 +1908,7 @@ class _PackageKernels {
       final cache = Platform.environment['XDG_CACHE_HOME'] ?? '$home/.cache';
       final roots = {...(json['roots'] as List? ?? const []).cast<String>()};
       return _PackageKernels._(
-        Directory('$cache/shuttle/packages'),
+        Directory('$cache/hottest/packages'),
         {
           for (final MapEntry(key: name, value: files) in unpinned.entries)
             if (files == null) name,
@@ -2037,10 +2143,10 @@ void _keepNewestKernels(Directory directory, int count) {
 }
 
 /// One kernel per SDK, compile options and lockfile.
-/// Where shuttle caches kernels across checkouts.
+/// Where hottest caches kernels across checkouts.
 String get _cacheRoot {
   final home = Platform.environment['HOME'] ?? Directory.systemTemp.path;
-  return '${Platform.environment['XDG_CACHE_HOME'] ?? '$home/.cache'}/shuttle';
+  return '${Platform.environment['XDG_CACHE_HOME'] ?? '$home/.cache'}/hottest';
 }
 
 String _kernelCachePath(_Sdk sdk, _Options options) {
@@ -2053,11 +2159,12 @@ String _kernelCachePath(_Sdk sdk, _Options options) {
     // lies outside the repository.
     _virtualRoot.relative(Directory.current.path),
     sdk.frontendServer,
-    if (sdk.isFlutter) sdk.trackingFlag,
-    options.dillSuffix,
+    // The defines among them change constants, which a compile from the
+    // kernel keeps.
+    ..._compileFlags(sdk, options),
     if (lockfile.existsSync()) lockfile.readAsStringSync(),
   ]);
-  return '$cache/shuttle/kernel/$key.dill';
+  return '$cache/hottest/kernel/$key.dill';
 }
 
 /// Prints why the [broken] test files don't compile.
@@ -2079,9 +2186,7 @@ List<String> _compileFlags(_Sdk sdk, _Options options) {
       sdk.patchedSdk,
       '--target=flutter',
       sdk.trackingFlag,
-      // The widget inspector turns every presented error into JSON for an
-      // IDE, which nobody reads in a test run.
-      '-Dflutter.inspector.structuredErrors=false',
+      for (final define in _flutterVersionDefines(sdk.flutterRoot!)) '-D$define',
     ] else ...[
       '--sdk-root',
       '${sdk.dartSdk}/lib/_internal/',
@@ -2093,6 +2198,30 @@ List<String> _compileFlags(_Sdk sdk, _Options options) {
     '-Ddart.vm.product=false',
     if (options.asserts) '--enable-asserts',
     for (final define in options.dartDefines) '-D$define',
+  ];
+}
+
+/// The defines `flutter` compiles every program with, which `FlutterVersion`
+/// reads, from the SDK's `bin/cache/flutter.version.json`. Revisions are
+/// short, like flutter prints them.
+List<String> _flutterVersionDefines(String flutterRoot) {
+  final file = File('$flutterRoot/bin/cache/flutter.version.json');
+  if (!file.existsSync()) {
+    return const [];
+  }
+  final version = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
+  String short(Object? revision) {
+    final text = '${revision ?? ''}';
+    return text.length > 10 ? text.substring(0, 10) : text;
+  }
+
+  return [
+    'FLUTTER_VERSION=${version['frameworkVersion'] ?? ''}',
+    'FLUTTER_CHANNEL=${version['channel'] ?? ''}',
+    'FLUTTER_GIT_URL=${version['repositoryUrl'] ?? ''}',
+    'FLUTTER_FRAMEWORK_REVISION=${short(version['frameworkRevision'])}',
+    'FLUTTER_ENGINE_REVISION=${short(version['engineRevision'])}',
+    'FLUTTER_DART_VERSION=${version['dartSdkVersion'] ?? ''}',
   ];
 }
 
@@ -2119,6 +2248,7 @@ class _FrontendServer {
   static Future<_FrontendServer> start(_Sdk sdk, File dill, _Options options) async {
     // Hot reload and the watcher go by the real paths of the files.
     final root = options.watch ? null : _virtualRoot;
+    final nativeAssets = _nativeAssets;
     final process = await Process.start(sdk.aotRuntime, [
       sdk.frontendServer,
       ..._compileFlags(sdk, options),
@@ -2126,6 +2256,7 @@ class _FrontendServer {
       // Lists every source it reads, so the runner can watch them.
       '--print-incremental-dependencies',
       if (root != null) ...['--filesystem-root', root.path, '--filesystem-scheme', VirtualRoot.scheme],
+      if (nativeAssets != null) ...['--native-assets', nativeAssets.uri.toString()],
       '--packages',
       _uriOf(root, _packageConfigPath),
       '--output-dill',
@@ -2200,7 +2331,7 @@ class _FrontendServer {
   Future<String?> recompile(File entry, List<Uri> invalidated) async {
     _output.clear();
     final result = _result = Completer();
-    const key = 'shuttle-recompile';
+    const key = 'hottest-recompile';
     _process.stdin
       ..writeln('recompile ${entry.absolute.uri} $key')
       ..writeAll(invalidated.map((u) => '$u\n'))
@@ -2229,11 +2360,28 @@ class _FrontendServer {
   return space < 0 ? (name, '') : (name.substring(0, space), name.substring(space + 1));
 }
 
+/// Runs [tasks], at most [count] at a time.
+Future<void> _limited(int count, List<Future<void> Function()> tasks) async {
+  var next = 0;
+  Future<void> lane() async {
+    while (next < tasks.length) {
+      await tasks[next++]();
+    }
+  }
+
+  await Future.wait([for (var i = 0; i < min(max(1, count), tasks.length); i++) lane()]);
+}
+
 /// A test and where its file declares it, when known.
-typedef _Declaration = ({String name, String? url, int? line, int? column});
+///
+/// [timeoutMs] is when the test's own timeout fails it, null without one.
+typedef _Declaration = ({String name, String? url, int? line, int? column, int? timeoutMs});
 
 /// The tests a worker declared, and the files it left out for their binding.
-typedef _Declared = ({List<_Declaration> tests, List<String> otherBinding});
+///
+/// [binding] is the type of the test binding the worker has after declaring,
+/// null without one or outside Flutter.
+typedef _Declared = ({List<_Declaration> tests, List<String> otherBinding, String? binding});
 
 class _Result {
   _Result(
@@ -2251,7 +2399,7 @@ class _Result {
     this.at,
   });
 
-  /// For `SHUTTLE_PROFILE`: when the test ended, in milliseconds since epoch.
+  /// For `HOTTEST_PROFILE`: when the test ended, in milliseconds since epoch.
   final int? at;
 
   final int ms;
@@ -2259,7 +2407,7 @@ class _Result {
   /// Its file takes down after the last test what it set up.
   final bool tearsDown;
 
-  /// For `SHUTTLE_PROFILE`: CPU of the worker process so far, and which one.
+  /// For `HOTTEST_PROFILE`: CPU of the worker process so far, and which one.
   final int? processCpuMs;
   final int? worker;
 
@@ -2316,6 +2464,20 @@ class _History {
     if (_setUpFile.existsSync()) {
       setUpMs = (jsonDecode(_setUpFile.readAsStringSync()) as Map).cast<String, int>();
     }
+    if (_ownWorkerFile.existsSync()) {
+      final all = (jsonDecode(_ownWorkerFile.readAsStringSync()) as Map).cast<String, String?>();
+      ownWorkerHashes = {
+        for (final MapEntry(key: file, value: hash) in all.entries)
+          if (hash == _hashOfTestFile(file)) file: hash,
+      };
+    }
+    if (_otherBindingFile.existsSync()) {
+      final all = (jsonDecode(_otherBindingFile.readAsStringSync()) as Map).cast<String, String?>();
+      otherBindingHashes = {
+        for (final MapEntry(key: file, value: hash) in all.entries)
+          if (hash == _hashOfTestFile(file)) file: hash,
+      };
+    }
     if (_orderedFile.existsSync()) {
       final all = (jsonDecode(_orderedFile.readAsStringSync()) as Map).cast<String, Map<String, dynamic>>();
       // A changed file may no longer rely on its order, it runs in parallel
@@ -2349,6 +2511,27 @@ class _History {
   Map<String, Map<String, dynamic>> ordered = {};
   static File get _orderedFile => File('$_outDir/ordered.json');
 
+  /// Files that only pass in a fresh worker of their own, like `flutter
+  /// test` runs every file: they install a test binding while they run, or
+  /// rely on what a fresh isolate has, like no binding at all. By file, with
+  /// the hash of its content, so a changed file shares workers again.
+  Map<String, String?> ownWorkerHashes = {};
+  Set<String> get ownWorker => ownWorkerHashes.keys.toSet();
+
+  void markOwnWorker(String file) => ownWorkerHashes[file] = _hashOfTestFile(file);
+  static File get _ownWorkerFile => File('$_outDir/own_worker.json');
+
+  /// Files that wanted another test binding than the default one, by file,
+  /// with the hash of its content.
+  Map<String, String?> otherBindingHashes = {};
+  Set<String> get otherBinding => otherBindingHashes.keys.toSet();
+
+  void markOtherBinding(Iterable<String> files) {
+    otherBindingHashes = {for (final file in files) file: _hashOfTestFile(file)};
+  }
+
+  static File get _otherBindingFile => File('$_outDir/other_binding.json');
+
   void markOrdered(String file, {required String test, required String? reliesOn}) {
     ordered[file] = {'hash': _hashOfTestFile(file), 'test': test, 'reliesOn': reliesOn};
   }
@@ -2359,6 +2542,8 @@ class _History {
     _orderedFile.writeAsStringSync(jsonEncode(ordered));
     _setUpFile.writeAsStringSync(jsonEncode(setUpMs));
     _tearingDownFile.writeAsStringSync(jsonEncode(tearingDown.toList()..sort()));
+    _ownWorkerFile.writeAsStringSync(jsonEncode(ownWorkerHashes));
+    _otherBindingFile.writeAsStringSync(jsonEncode(otherBindingHashes));
   }
 }
 
@@ -2393,9 +2578,14 @@ class _FreeSlots {
 ///
 /// Test indices count through the pools in order.
 class _Pools {
-  _Pools(this._sdk, this._dill, this._options);
+  _Pools(this._sdk, this._dill, this._options, List<String> testFiles)
+    : _testFiles = [for (final file in testFiles) file.substring('test/'.length)];
 
   final _Sdk _sdk;
+
+  /// The test files, relative to `test/`, in the order the entry declares
+  /// them.
+  final List<String> _testFiles;
   final File _dill;
   final _Options _options;
   final _History _history = _History();
@@ -2413,38 +2603,47 @@ class _Pools {
 
   /// The workers that ran tests, fewer than --workers when the ramp up was
   /// faster than the suite.
-  int get workersUsed => _pools.fold(0, (sum, it) => sum + (_options.isolateFiles ? it.slots : it.workerCount));
+  /// The workers that ran tests at the same time, at most --workers. More
+  /// worker processes start over a run, as a pool that runs out of tests
+  /// hands its slot to another one.
+  int get workersUsed {
+    final started = _pools.fold(0, (sum, it) => sum + (_options.isolateFiles ? it.slots : it.workerCount));
+    return min(_options.workers, started);
+  }
 
   /// Starts a worker that declares all files. The files it leaves out for
   /// their binding go to a next pool, until every file has one. Then the
   /// workers are split by the number of tests.
   Future<List<String>> start() async {
-    var nextId = 0;
-    Set<String>? files;
-    while (true) {
-      final pool = _WorkerPool(
-        _sdk,
-        _dill,
-        _options,
-        _history,
-        _freeSlots,
-        files: files,
-        firstId: nextId,
-        findsBindings: _sdk.isFlutter && files == null,
-      );
-      nextId += 1000;
-      final otherBinding = await pool.start();
-      // Every file wanted another binding than the default one.
-      if (pool.declarations.isNotEmpty) {
-        _pools.add(pool);
-      }
-      if (otherBinding.isEmpty) {
-        break;
-      }
-      if (files != null && otherBinding.length == files.length) {
-        throw StateError('No worker could declare $otherBinding');
-      }
-      files = otherBinding.toSet();
+    // The files that wanted another binding last time stay out of the
+    // shards, so no shard worker starts again without them and declares its
+    // files a second time.
+    final knownOther = _history.otherBinding;
+    final first = _WorkerPool(
+      _sdk,
+      _dill,
+      _options,
+      _history,
+      _freeSlots,
+      files: null,
+      firstId: 0,
+      findsBindings: _sdk.isFlutter,
+      allFiles: [
+        for (final file in _testFiles)
+          if (!knownOther.contains(file)) file,
+      ],
+    );
+    final otherBinding = {
+      ...await first.start(),
+      for (final file in _testFiles)
+        if (knownOther.contains(file)) file,
+    };
+    _history.markOtherBinding(otherBinding);
+    if (first.declarations.isNotEmpty) {
+      _pools.add(first);
+    }
+    if (otherBinding.isNotEmpty) {
+      await _groupByBinding(otherBinding, host: first.declarations.isEmpty ? null : first);
     }
     // By the time the tests took last time, as tests of one binding can take
     // far longer than those of another. Tests without a time count as the
@@ -2459,12 +2658,8 @@ class _Pools {
       return sum;
     }
 
-    final total = max(1, _pools.fold(0, (sum, pool) => sum + weight(pool)));
-    await Future.wait([
-      // Rounded up: a pool with a share of 1.4 workers on 1 takes 40% longer
-      // than its share, the free slots of the others come too late for it.
-      for (final pool in _pools) pool.grow(max(1, (_options.workers * weight(pool) / total).ceil())),
-    ]);
+    final counts = shareWorkers(_options.workers, [for (final pool in _pools) weight(pool)]);
+    await Future.wait([for (final (i, pool) in _pools.indexed) pool.grow(counts[i])]);
     if (_pools.length > 1) {
       stdout.writeln(
         '${_pools.length} test bindings: '
@@ -2473,6 +2668,79 @@ class _Pools {
     }
     return _names;
   }
+
+  /// Declares each of [files], which want another binding than the default
+  /// one, alone in a fresh worker, which tells its binding. Files of one
+  /// binding share a pool. A file whose binding no other file shares runs
+  /// in a fresh worker of its own in [host], when there is one, as a pool
+  /// per file would hold a worker each.
+  Future<void> _groupByBinding(Set<String> files, {required _WorkerPool? host}) async {
+    final alone = <String, _Declared>{};
+    await _limited(_options.workers, [
+      for (final file in files)
+        () async {
+          final worker = await _Worker.start(_nextGroupId++, _sdk, _dill, _options, {file});
+          try {
+            alone[file] = await worker.ready;
+          } finally {
+            await worker.exit();
+          }
+        },
+    ]);
+    final byBinding = <String, Set<String>>{};
+    for (final MapEntry(key: file, value: declared) in alone.entries) {
+      if (declared.tests.isEmpty) {
+        continue;
+      }
+      // Without a binding after declaring, it installs one while it runs.
+      (byBinding[declared.binding ?? 'own $file'] ??= {}).add(file);
+    }
+    // A pool holds at least one worker for the whole run, worth it for a
+    // group with at least a worker's share of the tests. The files of a
+    // smaller group run in fresh workers in the host's slots.
+    final known = [for (final it in alone.values) ...it.tests];
+    final hostTests = host?.declarations.length ?? 0;
+    final perWorker = (hostTests + known.length) / _options.workers;
+    var nextId = 1000;
+    final groups = Queue.of(byBinding.values);
+    while (groups.isNotEmpty) {
+      final group = groups.removeFirst();
+      final tests = group.fold(0, (sum, file) => sum + alone[file]!.tests.length);
+      final isSmall = group.length == 1 || tests < perWorker;
+      if (isSmall && host != null) {
+        for (final file in group) {
+          host.addOwnWorker(file, alone[file]!.tests);
+        }
+        continue;
+      }
+      if (group.length == 1 && host != null) {
+        host.addOwnWorker(group.single, alone[group.single]!.tests);
+        continue;
+      }
+      final pool = _WorkerPool(
+        _sdk,
+        _dill,
+        _options,
+        _history,
+        _freeSlots,
+        files: group,
+        firstId: nextId,
+        allFiles: _testFiles,
+      );
+      nextId += 1000;
+      // A binding of the same type can still refuse another file, like one
+      // that checks that no other binding came first. Those run alone.
+      final left = await pool.start();
+      if (pool.declarations.isNotEmpty) {
+        _pools.add(pool);
+      }
+      groups.addAll([
+        for (final file in left) {file},
+      ]);
+    }
+  }
+
+  int _nextGroupId = 100000;
 
   Future<Map<int, _Result>> runAll(List<String> names, String? filter) async {
     final seed = _options.seed;
@@ -2553,8 +2821,32 @@ class _WorkerPool {
     required this.files,
     required int firstId,
     this.findsBindings = false,
+    this.allFiles = const [],
   }) : _nextId = firstId,
        _firstId = firstId;
+
+  /// Every test file of the program, relative to `test/`, in the order the
+  /// entry declares them.
+  final List<String> allFiles;
+
+  /// Files that install a test binding no other file shares, which run in a
+  /// fresh worker each, see [_History.ownWorker].
+  final Set<String> ownWorker = {};
+
+  /// The tests of the own worker files, declared once in a worker of their
+  /// own.
+  final List<_Declaration> _ownWorkerTests = [];
+
+  void addOwnWorker(String file, List<_Declaration> tests) {
+    ownWorker.add(file);
+    _ownWorkerTests.addAll(tests);
+    declarations = [...declarations, ...tests];
+    _indexFiles();
+  }
+
+  /// The files each worker declared when it started, by its slot. A worker
+  /// declares any other file when it gets its first test of it.
+  final List<Set<String>> _shards = [];
 
   /// Whether this pool's first worker installs the default test binding
   /// before it declares the files, so the files that want another binding
@@ -2590,11 +2882,24 @@ class _WorkerPool {
   /// asked for it.
   Future<List<_Declaration>> get locatedDeclarations async {
     final located = await _located?.catchError((Object _) => declarations);
-    return located ?? declarations;
+    if (located == null) {
+      return declarations;
+    }
+    // The tests of own worker files join after the pool located its tests.
+    return [...located, ...declarations.skip(located.length)];
   }
 
-  /// Starts one worker and returns the files it left out for their binding.
+  /// Starts the workers and returns the files they left out for their
+  /// binding.
+  ///
+  /// The first pool starts a worker per slot, each declares a share of the
+  /// files, as declaring runs every file's main and flutter_test_config,
+  /// which can take a while, like Flutter's own that asks Skia Gold. The
+  /// pools after it start one worker that declares their files.
   Future<List<String>> start() async {
+    if (files == null && allFiles.length > 1) {
+      return _startSharded();
+    }
     var worker = await _Worker.start(_nextId++, _sdk, _dill, _options, files, defaultBinding: findsBindings);
     final declared = await worker.ready;
     declarations = declared.tests;
@@ -2606,16 +2911,113 @@ class _WorkerPool {
       // Declaring a file runs its main and config, also of the files it
       // left out, which may set up their binding on this one. The pool's
       // workers declare only its own files from now on.
-      files = {for (final declaration in declarations) _split(declaration.name).$1};
+      final own = files = {for (final declaration in declarations) _split(declaration.name).$1};
       await worker.exit();
-      worker = await _spawn();
+      worker = await _spawn(shard: own);
       await worker.ready;
     }
     _workers.add(worker);
+    _shards.add(files ?? allFiles.toSet());
+    _indexFiles();
     if (_options.fileReporters.isNotEmpty) {
       _located = _locate();
     }
     return declared.otherBinding;
+  }
+
+  Future<List<String>> _startSharded() async {
+    final shards = _shard(allFiles, min(_options.workers, allFiles.length));
+    var workers = await Future.wait([
+      for (final shard in shards) _Worker.start(_nextId++, _sdk, _dill, _options, shard, defaultBinding: findsBindings),
+    ]);
+    final declared = await Future.wait(workers.map((it) => it.ready));
+    final otherBinding = {for (final it in declared) ...it.otherBinding};
+    declarations = _merge(declared);
+    if (declarations.isEmpty) {
+      await Future.wait(workers.map((it) => it.exit()));
+      return otherBinding.toList();
+    }
+    if (otherBinding.isNotEmpty) {
+      // Declaring a file runs its main and config, also of the files it
+      // left out, which may set up their binding on this one. The pool's
+      // workers declare only its own files from now on.
+      files = {for (final declaration in declarations) _split(declaration.name).$1};
+      workers = await Future.wait([
+        for (var i = 0; i < workers.length; i++)
+          if (declared[i].otherBinding.isEmpty)
+            Future.value(workers[i])
+          else
+            workers[i].exit().then((_) => _spawn(shard: shards[i].difference(otherBinding))),
+      ]);
+      await Future.wait(workers.map((it) => it.ready));
+      for (var i = 0; i < shards.length; i++) {
+        shards[i] = shards[i].difference(otherBinding);
+      }
+    }
+    _workers.addAll(workers);
+    _shards.addAll(shards);
+    _indexFiles();
+    if (_options.fileReporters.isNotEmpty) {
+      _located = _locate();
+    }
+    return otherBinding.toList();
+  }
+
+  /// [files] in [count] shards that take about as long to declare and run,
+  /// by the time their tests took last time, the longest first.
+  List<Set<String>> _shard(List<String> files, int count) {
+    final msOf = <String, int>{};
+    for (final MapEntry(key: name, value: ms) in _history.timings.entries) {
+      msOf.update(_split(name).$1, (sum) => sum + ms, ifAbsent: () => ms);
+    }
+    // Declaring a file takes time too, also when its tests are quick.
+    int weight(String file) => (msOf[file] ?? 0) + 100;
+    final shards = List.generate(count, (_) => <String>{});
+    final sizes = List.filled(count, 0);
+    for (final file in [...files]..sort((a, b) => weight(b).compareTo(weight(a)))) {
+      final smallest = sizes.indexOf(sizes.reduce(min));
+      shards[smallest].add(file);
+      sizes[smallest] += weight(file);
+    }
+    return shards;
+  }
+
+  /// The tests of [declared], file by file in the order of the entry, so the
+  /// tests of a file follow each other. A file several workers declared
+  /// counts once.
+  List<_Declaration> _merge(List<_Declared> declared) {
+    final byFile = <String, List<_Declaration>>{};
+    for (final it in declared) {
+      final ofWorker = <String, List<_Declaration>>{};
+      for (final declaration in it.tests) {
+        (ofWorker[_split(declaration.name).$1] ??= []).add(declaration);
+      }
+      for (final MapEntry(:key, :value) in ofWorker.entries) {
+        byFile.putIfAbsent(key, () => value);
+      }
+    }
+    return [
+      for (final file in allFiles) ...?byFile.remove(file),
+      // Files the entry does not know, which can't happen.
+      for (final tests in byFile.values) ...tests,
+    ];
+  }
+
+  /// The index of each file's first test in [declarations].
+  final Map<String, int> _firstOfFile = {};
+
+  void _indexFiles() {
+    _firstOfFile.clear();
+    for (final (i, declaration) in declarations.indexed) {
+      _firstOfFile.putIfAbsent(_split(declaration.name).$1, () => i);
+    }
+  }
+
+  /// How a worker finds the test at [index]: by its file and its position
+  /// there, so a worker that has not declared the file yet can.
+  String _address(int index) {
+    final file = _split(declarations[index].name).$1;
+    return '$index ${index - _firstOfFile[file]!} $file';
   }
 
   /// Only file reports list where tests are. That takes a stack trace per
@@ -2658,6 +3060,13 @@ class _WorkerPool {
   /// worker starts per file instead.
   Future<void> grow(int count) async {
     slots = count;
+    // More workers declared a share of the files than this pool gets.
+    if (_workers.length > max(1, count)) {
+      final extra = _workers.sublist(max(1, count));
+      _workers.removeRange(max(1, count), _workers.length);
+      _shards.removeRange(max(1, count), _shards.length);
+      await Future.wait(extra.map((it) => it.exit()));
+    }
     if (_options.isolateFiles) {
       return;
     }
@@ -2665,6 +3074,7 @@ class _WorkerPool {
     if (_options.checkStaticState) {
       final added = await Future.wait([for (var i = _workers.length; i < count; i++) _spawn()]);
       _workers.addAll(added);
+      _shards.addAll([for (final _ in added) const <String>{}]);
       await Future.wait(added.map((w) => w.ready));
       final index = await _staticFields(_workers.first);
       final snapshots = await Future.wait(_workers.map((w) => w.captureStaticState(index)));
@@ -2674,24 +3084,28 @@ class _WorkerPool {
 
   /// Only a worker that [locate]s reports where its tests are declared,
   /// which takes most of its start.
-  Future<_Worker> _spawn({bool locate = false}) =>
-      _Worker.start(_nextId++, _sdk, _dill, _options, files, locate: locate);
+  /// A worker starts with [shard] declared, by default with none, and
+  /// declares a file when it gets its first test of it.
+  ///
+  /// Every worker of the pool with the default binding installs it first,
+  /// like the ones that found out which files need another one. Otherwise
+  /// the first file a worker declares could leave another binding behind.
+  Future<_Worker> _spawn({bool locate = false, Set<String> shard = const {}}) {
+    return _Worker.start(_nextId++, _sdk, _dill, _options, shard, locate: locate, defaultBinding: findsBindings);
+  }
 
   /// A fresh worker that declares only [file], like the isolate `dart test`
   /// runs it in, as declaring other files can change state too, and runs
   /// tests by their index in [names].
   Future<({_Worker worker, Future<_Result> Function(int index) run})> _spawnFor(String file, List<String> names) async {
     final worker = await _Worker.start(_nextId++, _sdk, _dill, _options, {file});
-    final ready = await worker.ready;
-    final local = {for (final (i, test) in ready.tests.indexed) test.name: i};
-    Future<_Result> run(int index) async {
-      final at = local[names[index]];
-      if (at == null) {
-        return _Result(0, ['not declared when its file ran alone'], null);
-      }
-      return worker
-          .run(at)
-          .timeout(_hardTimeout, onTimeout: () => _Result(_hardTimeout.inMilliseconds, ['hard timeout'], worker.log));
+    await worker.ready;
+    // By position in the file, as a file can declare two tests of one name.
+    Future<_Result> run(int index) {
+      final running = worker.runBatch([index], addresses: [_address(index)]).single;
+      return _untilHung(running, declarations[index].timeoutMs, (limit) {
+        return _Result(limit.inMilliseconds, [_hungMessage(limit)], worker.log);
+      });
     }
 
     return (worker: worker, run: run);
@@ -2759,6 +3173,33 @@ class _WorkerPool {
         if (byFile.containsKey(file)) file,
     };
     final ranWithoutTearDown = <String>{};
+    final ownWorkerFiles = {
+      for (final file in {..._history.ownWorker, ...ownWorker})
+        if (byFile.containsKey(file)) file,
+    };
+    // The fresh worker each slot runs an own worker file in, see
+    // ownWorkerFiles.
+    final ownWorkers = <int, ({String file, _Worker worker})>{};
+    Future<void> closeOwnWorker(int slot) async {
+      final own = ownWorkers.remove(slot);
+      if (own != null) {
+        await (own.worker.isIdle ? own.worker.exit() : Future.sync(own.worker.kill));
+      }
+    }
+
+    Future<_Worker> ownWorkerFor(int slot, String file) async {
+      final own = ownWorkers[slot];
+      if (own != null && own.file == file && !own.worker.hasExited) {
+        return own.worker;
+      }
+      await closeOwnWorker(slot);
+      // Without the default binding, like flutter test runs the file.
+      final worker = await _Worker.start(_nextId++, _sdk, _dill, _options, {file});
+      ownWorkers[slot] = (file: file, worker: worker);
+      await worker.ready;
+      return worker;
+    }
+
     final sharedSetUps = [
       for (final file in files)
         if (byFile[file]!.length > 1) ?_sharedSetUpOf('test/$file'),
@@ -2767,12 +3208,14 @@ class _WorkerPool {
       {for (final file in files) file: byFile[file]!},
       expectedMs: expectedMs,
       ordered: {
+        ...ownWorkerFiles,
         ..._history.ordered.keys,
         ...tearingDown,
         for (final setUp in sharedSetUps) setUp.path.substring('test/'.length),
       },
       workers: slots,
       setUpMs: _history.setUpMs,
+      declared: {for (final (slot, shard) in _shards.indexed) slot: shard},
     );
     // Only where it cost time: a worker had nothing to do while the file
     // still had tests.
@@ -2806,6 +3249,7 @@ class _WorkerPool {
       drives.add(
         _spawn().then((worker) {
           _workers.add(worker);
+          _shards.add(const {});
           return drive(_workers.length - 1);
         }),
       );
@@ -2830,6 +3274,19 @@ class _WorkerPool {
       } finally {
         _freeSlots.release();
       }
+      // Out of work: another pool may start a worker in its slot, this one
+      // would only hold memory. Watch mode and the static state check keep
+      // their workers.
+      final keepsWorkers = _options.watch || _options.checkStaticState;
+      if (!keepsWorkers) {
+        final worker = _workers[slot];
+        if (worker.isIdle) {
+          if (_options.coveragePath != null) {
+            _finishedCoverage.add(await worker.coverage(_packageName()));
+          }
+          await worker.exit();
+        }
+      }
     };
     driveSlot = (int slot) async {
       final starting = _workers[slot];
@@ -2843,30 +3300,48 @@ class _WorkerPool {
       }
       var rampUps = 2;
       while (!scheduler.isDrained) {
-        final worker = _workers[slot];
         final batch = scheduler.nextBatch(slot, maxCount: _options.freshWorkerPerTest ? 1 : 100);
         if (batch.isEmpty) {
           // Every file is claimed and none is worth sharing yet.
           await scheduler.changed;
           continue;
         }
+        final isOwn = ownWorkerFiles.contains(_split(names[batch.first]).$1);
+        final _Worker worker;
+        if (isOwn) {
+          try {
+            worker = await ownWorkerFor(slot, _split(names[batch.first]).$1);
+          } on Object catch (error, stack) {
+            for (final index in batch) {
+              results[index] = _Result(0, ['its own worker did not start: $error\n$stack'], null);
+              scheduler.finished(index, ms: 0);
+            }
+            await closeOwnWorker(slot);
+            continue;
+          }
+        } else {
+          await closeOwnWorker(slot);
+          worker = _workers[slot];
+        }
         if (rampUps > 0) {
           rampUps--;
           rampUp();
         }
-        final pending = worker.runBatch(batch);
+        final pending = worker.runBatch(batch, addresses: batch.map(_address).toList());
         var hung = false;
         for (var i = 0; i < batch.length; i++) {
           final index = batch[i];
           final (file, name) = _split(names[index]);
           progress.started(worker.id, file, name);
           final roundTrip = Stopwatch()..start();
-          final result = await pending[i].timeout(
-            _hardTimeout,
-            onTimeout: () {
+          final result = await _untilHung(
+            pending[i],
+            declarations[index].timeoutMs,
+            (limit) {
               hung = true;
-              return _Result(_hardTimeout.inMilliseconds, ['hard timeout after $_hardTimeout'], worker.log);
+              return _Result(limit.inMilliseconds, [_hungMessage(limit)], worker.log);
             },
+            sharedLimit: isOwn ? null : _sharedLimit(_history.timings[names[index]]),
           );
           results[index] = result;
           // The round trip, as thousands of tiny tests take mostly that.
@@ -2900,11 +3375,17 @@ class _WorkerPool {
             }
           }
         }
+        if (isOwn) {
+          if (hung || worker.hasExited) {
+            await closeOwnWorker(slot);
+          }
+          continue;
+        }
         if (hung || worker.hasExited || _options.freshWorkerPerTest) {
           // Hung or crashed: replace the worker. The test already failed.
           // An idle one exits, so its tearDownAll cleans up.
           await (worker.isIdle ? worker.exit() : Future.sync(worker.kill));
-          final replacement = _workers[slot] = await _spawn();
+          final replacement = _workers[slot] = await _spawn(shard: _shards[slot]);
           await replacement.ready;
         }
       }
@@ -2922,6 +3403,43 @@ class _WorkerPool {
       await drives[i];
     }
     _freeSlots.removeListener(takeFreeSlot);
+    await Future.wait([
+      for (final slot in [...ownWorkers.keys]) closeOwnWorker(slot),
+    ]);
+
+    // A test that installs a binding of its own while it runs fails on the
+    // one the worker has, the same way every time. Like flutter test, its
+    // file runs again in a fresh worker without one, which counts, and in
+    // a worker of its own from now on.
+    bool isBindingClash(_Result result) {
+      return result.errors.any(
+        (it) => it.contains('Binding is already initialized') || it.contains("'_debugInitializedType == null'"),
+      );
+    }
+
+    final clashing = {
+      for (final MapEntry(key: index, value: result) in results.entries)
+        if (!result.passed && isBindingClash(result)) _split(names[index]).$1,
+    }.difference(ownWorkerFiles);
+    await _limited(_options.workers, [
+      for (final file in clashing)
+        () async {
+          final (worker: fresh, :run) = await _spawnFor(file, names);
+          progress.started(fresh.id, file, 'rerun in a worker of its own, for its test binding');
+          try {
+            for (final index in [...byFile[file]!]..sort()) {
+              if (!fresh.isIdle) {
+                break;
+              }
+              results[index] = await run(index);
+            }
+          } finally {
+            progress.stopped(fresh.id);
+            await (fresh.isIdle ? fresh.exit() : Future.sync(fresh.kill));
+          }
+          _history.markOwnWorker(file);
+        },
+    ]);
     if (_options.watch) {
       // Reloads and reruns go to every worker.
       await Future.wait(_workers.map((w) => w.ready));
@@ -2939,7 +3457,9 @@ class _WorkerPool {
     for (final index in failed) {
       (failedByFile[_split(names[index]).$1] ??= {}).add(index);
     }
-    if (failedByFile.isNotEmpty && failedByFile.length <= _maxReplays) {
+    // Every file replays, at most as many at once as there are workers: a
+    // broken build then costs what flutter test takes for those files.
+    if (failedByFile.isNotEmpty) {
       // Runs [tests] in a fresh worker and marks the failed ones that pass
       // in it. Returns the failed ones that did not pass.
       Future<Set<int>> replay(
@@ -2971,6 +3491,7 @@ class _WorkerPool {
             results[i] = _Result(shared.ms, const [], shared.output, reliesOnEarlierTests: true);
           } else {
             results[i] = _Result(shared.ms, shared.errors, shared.output, isolationDependent: true);
+            _history.markOwnWorker(file);
           }
           if (failureStates.containsKey(i)) {
             final state = await _tryCaptureStaticState(fresh);
@@ -2984,7 +3505,8 @@ class _WorkerPool {
         return stillFailing;
       }
 
-      await Future.wait([
+      // At most as many fresh workers at once as the run may use.
+      await _limited(_options.workers, [
         for (final MapEntry(key: file, value: failedInFile) in failedByFile.entries)
           () async {
             // Most tests that fail after other files pass on their own, which
@@ -3025,7 +3547,7 @@ class _WorkerPool {
             final reliedOnName = reliesOn == null ? null : _split(names[reliesOn]).$2;
             _history.markOrdered(file, test: name, reliesOn: reliedOnName);
             reports.add(() => _reportOrdered(file, name, reliedOnName, isNew: true));
-          }(),
+          },
       ]);
       for (final e in results.entries) {
         if (e.value.isolationDependent) {
@@ -3126,10 +3648,8 @@ class _WorkerPool {
           upcoming = startFor(upcomingFile);
         }
         final worker = await starting;
-        final Map<String, int> declared;
         try {
-          final ready = await worker.ready;
-          declared = {for (final (i, test) in ready.tests.indexed) test.name: i};
+          await worker.ready;
         } catch (error) {
           for (final index in byFile[file]!) {
             results[index] = _Result(0, ['$file failed to load: $error'], worker.log);
@@ -3139,20 +3659,16 @@ class _WorkerPool {
         for (final index in byFile[file]!) {
           final (testFile, name) = _split(names[index]);
           progress.started(worker.id, testFile, name);
-          final local = declared[names[index]];
           final _Result result;
-          if (local == null) {
-            result = _Result(0, ['not declared when its file ran alone'], null);
-          } else if (!worker.isIdle) {
+          if (!worker.isIdle) {
             result = _Result(0, ['the worker of $file exited'], worker.log);
           } else {
-            result = await worker
-                .run(local)
-                .timeout(
-                  _hardTimeout,
-                  onTimeout: () =>
-                      _Result(_hardTimeout.inMilliseconds, ['hard timeout after $_hardTimeout'], worker.log),
-                );
+            // By position in the file, as a file can declare two tests of one
+            // name.
+            final running = worker.runBatch([index], addresses: [_address(index)]).single;
+            result = await _untilHung(running, declarations[index].timeoutMs, (limit) {
+              return _Result(limit.inMilliseconds, [_hungMessage(limit)], worker.log);
+            });
           }
           results[index] = result;
           progress.finished(
@@ -3210,8 +3726,19 @@ class _WorkerPool {
   /// binding.
   Future<List<String>> redeclare() async {
     final all = await Future.wait(_workers.map((w) => w.redeclare()));
-    declarations = all.first.tests;
-    return all.first.otherBinding;
+    final known = {for (final declaration in declarations) _split(declaration.name).$1}.difference(ownWorker);
+    final declared = {
+      for (final it in all)
+        for (final declaration in it.tests) _split(declaration.name).$1,
+    };
+    // Files only workers that are gone had declared.
+    final missing = known.difference(declared);
+    if (missing.isNotEmpty) {
+      all.add(await _workers.first.declare(missing));
+    }
+    declarations = [..._merge(all), ..._ownWorkerTests];
+    _indexFiles();
+    return {for (final it in all) ...it.otherBinding}.difference(ownWorker).toList();
   }
 
   /// Line coverage of the libraries of [package] in every worker.
@@ -3219,7 +3746,7 @@ class _WorkerPool {
   /// shortcut: misses tests that ran in workers replaced after a crash or
   /// hang, upgrade by collecting before killing a worker.
   Future<List<vm.SourceReport>> coverage(String package) async {
-    final ran = _workers.where((w) => w.isReady);
+    final ran = _workers.where((w) => w.isReady && !w.hasExited);
     return [..._finishedCoverage, ...await Future.wait(ran.map((w) => w.coverage(package)))];
   }
 
@@ -3304,8 +3831,9 @@ class _Worker {
         ],
         environment: {
           ...?_testConfigEnvironment,
-          if (files != null) 'SHUTTLE_FILES': files.join('\n'),
-          if (!locate) 'SHUTTLE_LOCATE': 'false',
+          if (files != null) 'HOTTEST_FILES': files.join('\n'),
+          if (!locate) 'HOTTEST_LOCATE': 'false',
+          if (options.allowNetwork) 'HOTTEST_ALLOW_NETWORK': 'true',
         },
       );
       return _Worker._(id, process);
@@ -3333,12 +3861,17 @@ class _Worker {
       ],
       environment: {
         'FLUTTER_TEST': 'true',
+        // flutter test always runs its tests with --chain-stack-traces.
+        'HOTTEST_CHAIN_STACK_TRACES': 'true',
+        if (options.allowNetwork) 'HOTTEST_ALLOW_NETWORK': 'true',
+        // The flutter script sets it, and flutter_tester inherits it there.
+        if (sdk.flutterRoot != null) 'FLUTTER_ROOT': sdk.flutterRoot!,
         ...?_testConfigEnvironment,
         'APP_NAME': _packageName(),
         'UNIT_TEST_ASSETS': _testAssets,
-        if (files != null) 'SHUTTLE_FILES': files.join('\n'),
-        if (!locate) 'SHUTTLE_LOCATE': 'false',
-        if (defaultBinding) 'SHUTTLE_DEFAULT_BINDING': 'true',
+        if (files != null) 'HOTTEST_FILES': files.join('\n'),
+        if (!locate) 'HOTTEST_LOCATE': 'false',
+        if (defaultBinding) 'HOTTEST_DEFAULT_BINDING': 'true',
       },
     );
     return _Worker._(id, process);
@@ -3409,9 +3942,14 @@ class _Worker {
               url: test['url'] as String?,
               line: test['line'] as int?,
               column: test['column'] as int?,
+              timeoutMs: test['timeoutMs'] as int?,
             ),
         ];
-        final declared = (tests: declarations, otherBinding: (map['otherBinding'] as List).cast<String>());
+        final declared = (
+          tests: declarations,
+          otherBinding: (map['otherBinding'] as List).cast<String>(),
+          binding: map['binding'] as String?,
+        );
         final redeclared = _redeclared;
         if (redeclared != null) {
           _redeclared = null;
@@ -3449,15 +3987,16 @@ class _Worker {
     }
   }
 
-  Future<_Result> run(int index) => runBatch([index]).single;
-
   /// Sends [indices] at once, which the worker runs one after another, so
   /// tiny tests do not wait for a round trip each.
-  List<Future<_Result>> runBatch(List<int> indices) {
+  ///
+  /// [addresses] name each test by its file and position there instead of
+  /// its index in the worker, see `_WorkerPool._address`.
+  List<Future<_Result>> runBatch(List<int> indices, {List<String>? addresses}) {
     _log.clear();
     final completers = [for (final _ in indices) Completer<_Result>()];
     _pending.addAll(completers);
-    _process.stdin.write(indices.map((index) => 'RUN $index\n').join());
+    _process.stdin.write((addresses ?? indices).map((it) => 'RUN $it\n').join());
     return [for (final completer in completers) completer.future];
   }
 
@@ -3510,6 +4049,13 @@ class _Worker {
   Future<_Declared> redeclare() {
     final completer = _redeclared = Completer<_Declared>();
     _process.stdin.writeln('REDECLARE');
+    return completer.future;
+  }
+
+  /// Declares [files] too, and returns all tests the worker declared.
+  Future<_Declared> declare(Set<String> files) {
+    final completer = _redeclared = Completer<_Declared>();
+    _process.stdin.writeln('DECLARE ${files.join('\t')}');
     return completer.future;
   }
 

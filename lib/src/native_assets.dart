@@ -1,0 +1,92 @@
+/// The code assets of packages with build hooks, like the SQLite library of
+/// `package:sqlite3`, which `dart test` and `flutter test` build before they
+/// compile. Without them, an `@Native` function falls back to a library of the
+/// system, which may be another version.
+library;
+
+import 'dart:io';
+
+import 'package:code_assets/code_assets.dart';
+import 'package:file/local.dart';
+import 'package:hooks_runner/hooks_runner.dart';
+import 'package:logging/logging.dart';
+import 'package:package_config/package_config.dart';
+
+/// Runs the build hooks [runPackage] reaches, its dev dependencies included,
+/// for this machine, and writes where their code assets are to
+/// [nativeAssetsFile], for the compiler's `--native-assets`.
+///
+/// Returns false when no package has a build hook, and throws when one
+/// fails, with its output in the message.
+Future<bool> buildNativeAssets({
+  required String dartExecutable,
+  required String packageConfigPath,
+  required String runPackage,
+  required File nativeAssetsFile,
+}) async {
+  final packageConfigUri = File(packageConfigPath).absolute.uri;
+  final packageConfig = await loadPackageConfigUri(packageConfigUri);
+  final output = StringBuffer();
+  final logger = Logger.detached('hottest native assets')
+    ..level = Level.WARNING
+    ..onRecord.listen((record) => output.writeln(record.message));
+  final runner = NativeAssetsBuildRunner(
+    logger: logger,
+    dartExecutable: File(dartExecutable).absolute.uri,
+    fileSystem: const LocalFileSystem(),
+    packageLayout: PackageLayout.fromPackageConfig(
+      const LocalFileSystem(),
+      packageConfig,
+      packageConfigUri,
+      runPackage,
+      includeDevDependencies: true,
+    ),
+    userDefines: UserDefines(workspacePubspec: packageConfigUri.resolve('../pubspec.yaml')),
+  );
+  if ((await runner.packagesWithBuildHooks()).isEmpty) {
+    return false;
+  }
+  final os = OS.current;
+  final result = await runner.build(
+    extensions: [
+      CodeAssetExtension(
+        targetOS: os,
+        targetArchitecture: Architecture.current,
+        // Loaded from where the hook put them, as `dart test` does.
+        linkModePreference: LinkModePreference.dynamic,
+        // The lowest macOS that Dart supports, as `dart test` asks for.
+        macOS: os == OS.macOS ? MacOSCodeConfig(deploymentVersion: AppleVersion(12)) : null,
+      ),
+    ],
+    linkingEnabled: false,
+  );
+  if (result.isFailure) {
+    throw StateError('A build hook failed: ${result.asFailure.failure}\n$output');
+  }
+  final target = Target.fromArchitectureAndOS(Architecture.current, os);
+  final assets = KernelAssets([
+    for (final encoded in result.success.encodedAssets)
+      if (encoded.isCodeAsset) ?_kernelAsset(CodeAsset.fromEncoded(encoded), target),
+  ]);
+  nativeAssetsFile.parent.createSync(recursive: true);
+  nativeAssetsFile.writeAsStringSync(assets.toNativeAssetsFile());
+  return true;
+}
+
+KernelAsset? _kernelAsset(CodeAsset asset, Target target) {
+  final KernelAssetPath path;
+  switch (asset.linkMode) {
+    case DynamicLoadingBundled():
+      path = KernelAssetAbsolutePath(asset.file!);
+    case DynamicLoadingSystem(:final uri):
+      path = KernelAssetSystemPath(uri);
+    case LookupInProcess():
+      path = KernelAssetInProcess();
+    case LookupInExecutable():
+      path = KernelAssetInExecutable();
+    default:
+      // Static linking needs a linker, which JIT has not.
+      return null;
+  }
+  return KernelAsset(id: asset.id, target: target, path: path);
+}

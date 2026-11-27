@@ -1,4 +1,4 @@
-import 'package:shuttle/src/coverage.dart';
+import 'package:hottest/src/coverage.dart';
 import 'package:test/test.dart';
 import 'package:vm_service/vm_service.dart';
 

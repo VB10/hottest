@@ -22,13 +22,18 @@ class FileScheduler {
   /// [ordered] files stay on the worker that claimed them, as their tests
   /// rely on the tests before them. [workers] is how many share the tests.
   /// [setUpMs] is what sharing a file cost in earlier runs.
+  ///
+  /// [declared] are the files each worker declared already. A worker claims
+  /// those first, as declaring a file again can take long.
   FileScheduler(
     Map<String, List<int>> testsByFile, {
     required this._expectedMs,
     Set<String> ordered = const {},
     this.workers = 1,
     Map<String, int> setUpMs = const {},
+    Map<int, Set<String>> declared = const {},
   }) : setUpMs = {...setUpMs},
+       _declared = {...declared},
        _ordered = {...ordered},
        _remaining = {
          for (final MapEntry(:key, :value) in testsByFile.entries) key: [...value],
@@ -46,6 +51,7 @@ class FileScheduler {
   final List<String> _unclaimed;
   final int? Function(int index) _expectedMs;
   final Set<String> _ordered;
+  final Map<int, Set<String>> _declared;
 
   /// How many workers share the tests, more when another pool hands its
   /// slots over.
@@ -137,6 +143,13 @@ class FileScheduler {
       if (behind != null) {
         return _take(worker, behind, _remaining[behind]!.removeLast());
       }
+    }
+    final declared = _declared[worker] ?? const {};
+    final ownAt = _unclaimed.indexWhere((file) => declared.contains(file) && _remaining[file]!.isNotEmpty);
+    if (ownAt >= 0) {
+      final file = _unclaimed.removeAt(ownAt);
+      _owner[worker] = file;
+      return _take(worker, file, _remaining[file]!.removeAt(0));
     }
     while (_unclaimed.isNotEmpty) {
       final file = _unclaimed.removeAt(0);

@@ -94,6 +94,30 @@ Map<String, PackageNode> packageGraph(Map json) {
   };
 }
 
+/// Whether [root] needs [package], through its dependencies, its own dev
+/// dependencies, or theirs, in `.dart_tool/package_graph.json`.
+///
+/// In a pub workspace the package config lists the packages of every member,
+/// the graph tells which of them this one reaches.
+bool reaches(Map graphJson, String root, String package) {
+  final packages = {for (final it in (graphJson['packages'] as List).cast<Map>()) it['name'] as String: it};
+  final seen = <String>{};
+  final pending = [
+    ...(packages[root]?['dependencies'] as List? ?? const []).cast<String>(),
+    ...(packages[root]?['devDependencies'] as List? ?? const []).cast<String>(),
+  ];
+  while (pending.isNotEmpty) {
+    final name = pending.removeLast();
+    if (name == package) {
+      return true;
+    }
+    if (seen.add(name)) {
+      pending.addAll((packages[name]?['dependencies'] as List? ?? const []).cast<String>());
+    }
+  }
+  return false;
+}
+
 /// FNV-1a, the same in every run, unlike [String.hashCode].
 String stableHash(List<String> parts) {
   var hash = 0xcbf29ce484222325;

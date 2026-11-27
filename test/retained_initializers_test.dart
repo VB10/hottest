@@ -1,4 +1,4 @@
-import 'package:shuttle/src/retained_initializers.dart';
+import 'package:hottest/src/retained_initializers.dart';
 import 'package:test/test.dart';
 
 const _before = '''

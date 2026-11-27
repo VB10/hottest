@@ -1,21 +1,21 @@
 import 'dart:io';
 
-import 'package:shuttle/src/snapshot.dart';
+import 'package:hottest/src/snapshot.dart';
 
-/// Starts shuttle from a snapshot, compiled once per change of shuttle.
+/// Starts hottest from a snapshot, compiled once per change of hottest.
 ///
 /// This file imports only dart:io, so it compiles in a blink, while
-/// `bin/shuttle.dart` with the analyzer takes seconds from source.
+/// `bin/hottest.dart` with the analyzer takes seconds from source.
 Future<void> main(List<String> args) async {
-  final shuttleRoot = File.fromUri(Platform.script).parent.parent.path;
+  final hottestRoot = File.fromUri(Platform.script).parent.parent.path;
   final version = Platform.version.split(' ').first;
   final home = Platform.environment['HOME'] ?? Directory.systemTemp.path;
   exit(
-    await runShuttleSnapshot(
+    await runHottestSnapshot(
       dart: Platform.resolvedExecutable,
-      shuttleRoot: shuttleRoot,
-      packages: '$shuttleRoot/.dart_tool/package_config.json',
-      snapshot: File('$home/.cache/shuttle/dart-$version/shuttle.dill'),
+      hottestRoot: hottestRoot,
+      packages: '$hottestRoot/.dart_tool/package_config.json',
+      snapshot: File('$home/.cache/hottest/dart-$version/hottest.dill'),
       args: args,
     ),
   );

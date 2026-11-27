@@ -35,12 +35,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          path: shuttle
+          path: hottest
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
       - name: Unit tests
-        working-directory: shuttle
+        working-directory: hottest
         run: |
           dart pub get
           dart test
@@ -50,13 +50,13 @@ jobs:
           flutter create --no-pub app
           cd app
           flutter pub get
-          dart ../shuttle/bin/shuttle.dart
+          dart ../hottest/bin/hottest.dart
           # Compiled, the second run starts from the cached kernel.
-          dart ../shuttle/bin/shuttle.dart
+          dart ../hottest/bin/hottest.dart
 
       - name: Run a Dart package's tests
         run: |
           dart create --no-pub --template=package package
           cd package
           dart pub get
-          dart ../shuttle/bin/shuttle.dart
+          dart ../hottest/bin/hottest.dart

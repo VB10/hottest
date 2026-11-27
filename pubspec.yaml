@@ -1,15 +1,15 @@
-name: shuttle
+name: hottest
 description: Runs Flutter tests in warm flutter_tester workers, with incremental compiles, hot reload, failed-first ordering and a shared state check.
 version: 0.1.0
-repository: https://github.com/passsy/shuttle
-issue_tracker: https://github.com/passsy/shuttle/issues
+repository: https://github.com/passsy/hottest
+issue_tracker: https://github.com/passsy/hottest/issues
 topics:
   - testing
   - flutter
   - cli
 
 executables:
-  shuttle:
+  hottest:
 
 environment:
   sdk: ^3.12.0
@@ -17,6 +17,11 @@ environment:
 dependencies:
   analyzer: ^14.5.0
   boolean_selector: ^2.1.0
+  code_assets: ^2.2.0
+  file: ^7.0.1
+  hooks_runner: ^1.6.4
+  logging: ^1.3.0
+  package_config: ^2.2.0
   stream_channel: ^2.1.0
   test_api: ^0.7.6
   vm_service: ^15.0.0

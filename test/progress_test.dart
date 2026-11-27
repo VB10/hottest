@@ -1,6 +1,10 @@
-import 'package:shuttle/src/progress.dart';
-import 'package:shuttle/src/shared_test_variables.dart';
-import 'package:shuttle/src/test_report.dart';
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:hottest/src/progress.dart';
+import 'package:hottest/src/shared_test_variables.dart';
+import 'package:hottest/src/test_report.dart';
 import 'package:test/test.dart';
 
 String _plain(String text) => text.replaceAll(RegExp(r'\x1B\[[0-9;]*[A-Za-z]'), '');
@@ -130,6 +134,40 @@ void main() {
       '',
       '  ✓ Fine for a resource the tests share on purpose, like a database.',
       '  → Otherwise set up in each test, and the file runs in parallel again.',
+    ]);
+  });
+
+  test('names a test that runs longer than 30 seconds, again every 30 seconds', () async {
+    final lines = <String>[];
+    final controller = StreamController<List<int>>();
+    final done = () async {
+      await for (final text in controller.stream.transform(utf8.decoder)) {
+        lines.add(text);
+      }
+    }();
+    var now = DateTime(2026);
+    final sink = IOSink(controller.sink);
+    final progress = DotProgress(sink, now: () => now)..started(3, 'a_test.dart', 'hangs');
+
+    now = now.add(const Duration(seconds: 29));
+    progress.reportSlow();
+    now = now.add(const Duration(seconds: 2));
+    progress.reportSlow();
+    progress.reportSlow();
+    now = now.add(const Duration(seconds: 30));
+    progress.reportSlow();
+    progress.finished(3, 'a_test.dart', 'hangs', TestOutcome.passed, Duration.zero, pool: 0, expected: Duration.zero);
+    now = now.add(const Duration(minutes: 5));
+    progress
+      ..reportSlow()
+      ..done();
+    await sink.close();
+    await done;
+
+    expect(lines.join().trim().split('\n'), [
+      '⏳ still running after 31.0s: a_test.dart hangs (worker 3)',
+      '⏳ still running after 1m01s: a_test.dart hangs (worker 3)',
+      '.',
     ]);
   });
 }

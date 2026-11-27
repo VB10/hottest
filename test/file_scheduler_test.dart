@@ -1,4 +1,4 @@
-import 'package:shuttle/src/file_scheduler.dart';
+import 'package:hottest/src/file_scheduler.dart';
 import 'package:test/test.dart';
 
 void main() {

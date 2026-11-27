@@ -6,8 +6,8 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
-import 'package:shuttle/src/shared_test_variables.dart';
-import 'package:shuttle/src/test_report.dart';
+import 'package:hottest/src/shared_test_variables.dart';
+import 'package:hottest/src/test_report.dart';
 
 abstract interface class Progress {
   /// [count] more tests are queued in [pool], expected to take [expected]
@@ -94,17 +94,46 @@ String summaryLine({
 }
 
 /// One character per test: `.` passed, `F` failed, `s` skipped.
+///
+/// A test that runs longer than [slowAfter] gets a line, and another one
+/// each [slowAfter] after that, so a CI log that ends in a timeout names the
+/// test that hangs.
 class DotProgress implements Progress {
-  DotProgress(this._out);
+  DotProgress(this._out, {this.now = DateTime.now, this.slowAfter = const Duration(seconds: 30)});
 
   final IOSink _out;
+
+  /// The clock, which a test replaces.
+  final DateTime Function() now;
+  final Duration slowAfter;
   bool _wroteDots = false;
+
+  /// The test each worker runs, since when, and how many lines said so.
+  final Map<int, ({String file, String name, DateTime since, int lines})> _running = {};
+  Timer? _timer;
 
   @override
   void queued(int pool, int count, Duration expected, int workers) {}
 
   @override
-  void started(int worker, String file, String name) {}
+  void started(int worker, String file, String name) {
+    _running[worker] = (file: file, name: name, since: now(), lines: 0);
+    _timer ??= Timer.periodic(const Duration(seconds: 1), (_) => reportSlow());
+  }
+
+  /// Prints the tests that run longer than [slowAfter], once per
+  /// [slowAfter].
+  void reportSlow() {
+    final at = now();
+    for (final MapEntry(key: worker, value: test) in _running.entries.toList()) {
+      final took = at.difference(test.since);
+      if (took < slowAfter * (test.lines + 1)) {
+        continue;
+      }
+      _running[worker] = (file: test.file, name: test.name, since: test.since, lines: test.lines + 1);
+      message('⏳ still running after ${formatDuration(took)}: ${test.file} ${test.name} (worker $worker)');
+    }
+  }
 
   @override
   void finished(
@@ -116,6 +145,7 @@ class DotProgress implements Progress {
     required int pool,
     required Duration expected,
   }) {
+    _running.remove(worker);
     _wroteDots = true;
     _out.write(switch (outcome) {
       TestOutcome.passed => '.',
@@ -125,7 +155,7 @@ class DotProgress implements Progress {
   }
 
   @override
-  void stopped(int worker) {}
+  void stopped(int worker) => _running.remove(worker);
 
   @override
   void message(String line) {
@@ -138,6 +168,7 @@ class DotProgress implements Progress {
 
   @override
   void done() {
+    _timer?.cancel();
     if (_wroteDots) {
       _out.writeln();
     }
@@ -347,7 +378,7 @@ List<String> renderLiveView(
   final summary = counts.join('  ');
   final barWidth = max(10, min(40, width - visibleLength(summary) - 12));
   final bar = progressBar(state.done, state.total, barWidth, failed: state.failed > 0);
-  final header = ' ${_bold}shuttle$_reset  $bar  $summary';
+  final header = ' ${_bold}hottest$_reset  $bar  $summary';
 
   // The longest running first, they are what a human waits for.
   final running = state.running.entries.toList()..sort((a, b) => a.value.since.compareTo(b.value.since));

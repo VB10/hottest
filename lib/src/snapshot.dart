@@ -1,14 +1,14 @@
 import 'dart:io';
 
-/// Runs `bin/shuttle.dart` of [shuttleRoot] with [dart] from [snapshot], and
+/// Runs `bin/hottest.dart` of [hottestRoot] with [dart] from [snapshot], and
 /// returns its exit code.
 ///
-/// Compiling shuttle from source takes seconds on every start, a kernel
+/// Compiling hottest from source takes seconds on every start, a kernel
 /// snapshot starts in a few hundred milliseconds, a [native] executable in a
-/// few. It is compiled again when a source of shuttle or [packages] changed.
-Future<int> runShuttleSnapshot({
+/// few. It is compiled again when a source of hottest or [packages] changed.
+Future<int> runHottestSnapshot({
   required String dart,
-  required String shuttleRoot,
+  required String hottestRoot,
   required String packages,
   required File snapshot,
   required List<String> args,
@@ -16,17 +16,17 @@ Future<int> runShuttleSnapshot({
   bool native = false,
 }) async {
   final stamp = File('${snapshot.path}.stamp');
-  final fingerprint = _fingerprintOf(shuttleRoot, packages);
+  final fingerprint = _fingerprintOf(hottestRoot, packages);
   if (!snapshot.existsSync() || !stamp.existsSync() || stamp.readAsStringSync() != fingerprint) {
-    stderr.writeln('Compiling shuttle');
+    stderr.writeln('Compiling hottest');
     snapshot.parent.createSync(recursive: true);
-    // Another shuttle starting at the same time must not run a half written file.
+    // Another hottest starting at the same time must not run a half written file.
     final partial = '${snapshot.path}.$pid';
     final compile = await Process.run(dart, [
       'compile',
       if (native) 'exe' else 'kernel',
       '--packages=$packages',
-      '$shuttleRoot/bin/shuttle.dart',
+      '$hottestRoot/bin/hottest.dart',
       '-o',
       partial,
     ]);
@@ -47,20 +47,20 @@ Future<int> runShuttleSnapshot({
     ],
     mode: ProcessStartMode.inheritStdio,
     environment: {
-      'SHUTTLE_ROOT': shuttleRoot,
+      'HOTTEST_ROOT': hottestRoot,
       // A native executable is no Dart VM that knows its SDK.
-      'SHUTTLE_DART_SDK': File(dart).parent.parent.path,
+      'HOTTEST_DART_SDK': File(dart).parent.parent.path,
       ...environment,
     },
   );
   return process.exitCode;
 }
 
-String _fingerprintOf(String shuttleRoot, String packages) {
+String _fingerprintOf(String hottestRoot, String packages) {
   final files = [
     for (final folder in const ['bin', 'lib'])
-      ...Directory('$shuttleRoot/$folder').listSync(recursive: true).whereType<File>(),
-    File('$shuttleRoot/pubspec.lock'),
+      ...Directory('$hottestRoot/$folder').listSync(recursive: true).whereType<File>(),
+    File('$hottestRoot/pubspec.lock'),
     File(packages),
   ]..sort((a, b) => a.path.compareTo(b.path));
   return [for (final file in files) '${file.path} ${file.lastModifiedSync().microsecondsSinceEpoch}'].join('\n');
