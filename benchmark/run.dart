@@ -25,6 +25,7 @@ final _hottestSummary = RegExp(r'(?:✗ (\d+) failed\s+)?✓ (\d+) passed(?:\s+�
 final _hottestWorkers = RegExp(r' on (\d+) workers?$', multiLine: true);
 
 late final Map<String, String> _env;
+
 /// The SDK of fixtures that pin no Flutter version.
 late final String _defaultFlutterRoot;
 
@@ -57,7 +58,9 @@ Future<void> _main(List<String> arguments) async {
   };
   // CI=true for both runners, like a CI server sets it.
   final ci = arguments.contains('--ci');
-  _defaultFlutterRoot = Directory(args['flutter-root'] ?? _fail('--flutter-root=<flutter sdk> is required')).absolute.path;
+  _defaultFlutterRoot = Directory(
+    args['flutter-root'] ?? _fail('--flutter-root=<flutter sdk> is required'),
+  ).absolute.path;
   _concurrency = switch (args['concurrency'] ?? '8') {
     'default' => null,
     final count => int.parse(count),
@@ -539,9 +542,36 @@ List<String> _differences(String root, String officialReport, String hottestRepo
       }
     }
   }
+  // A name with a number the file picks at random while declaring, like a
+  // user id, differs in every process, flutter test's too. A name only one
+  // report has counts as the same test as one only the other has when both
+  // read the same with their digits left out, by outcome.
+  final onlyOne = {
+    for (final key in {...official.keys, ...hottest.keys})
+      if (!official.containsKey(key) || !hottest.containsKey(key)) key,
+  };
+  String withoutDigits(String key) => key.replaceAll(RegExp(r'\d+'), '#');
+  Map<String, List<String>> byShape(Map<String, List<String>> outcomes) {
+    final shapes = <String, List<String>>{};
+    for (final key in onlyOne) {
+      if (outcomes[key] case final value?) {
+        (shapes[withoutDigits(key)] ??= []).addAll(value);
+      }
+    }
+    return {for (final MapEntry(:key, :value) in shapes.entries) key: value..sort()};
+  }
+
+  final officialShapes = byShape(official);
+  final hottestShapes = byShape(hottest);
+  bool sameShape(String key) {
+    final shape = withoutDigits(key);
+    return officialShapes[shape]?.join(',') == hottestShapes[shape]?.join(',');
+  }
+
   return [
     for (final key in {...official.keys, ...hottest.keys}.toList()..sort())
-      if ((official[key]?.join(',') ?? '') != (hottest[key]?.join(',') ?? ''))
+      if ((official[key]?.join(',') ?? '') != (hottest[key]?.join(',') ?? '') &&
+          !(onlyOne.contains(key) && sameShape(key)))
         '$key official=${official[key]?.join(',')} hottest=${hottest[key]?.join(',')}',
   ];
 }
