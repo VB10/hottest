@@ -122,6 +122,21 @@ class _NoNetwork extends HttpOverrides {
 /// Flutter project, which reports it so files of one binding share workers.
 String? Function()? bindingType;
 
+/// `--tags`, which a test's tags must all match, and `--exclude-tags`, of
+/// which none may match, like `flutter test`. A test they leave out is not
+/// run and not reported, not skipped.
+final BooleanSelector _includeTags = _selectors(
+  'HOTTEST_TAGS',
+).fold(BooleanSelector.all, (selector, tag) => selector.intersection(tag));
+final BooleanSelector _excludeTags = _selectors(
+  'HOTTEST_EXCLUDE_TAGS',
+).fold(BooleanSelector.none, (selector, tag) => selector.union(tag));
+
+List<BooleanSelector> _selectors(String variable) => [
+  for (final selector in (jsonDecode(Platform.environment[variable] ?? '[]') as List).cast<String>())
+    BooleanSelector.parse(selector),
+];
+
 /// `--allow-network`, see [_NoNetwork].
 final bool _allowNetwork = Platform.environment['HOTTEST_ALLOW_NETWORK'] == 'true';
 
@@ -338,6 +353,10 @@ Future<void> _runWorker(
           continue;
         }
         if (!entry.metadata.testOn.evaluate(_platform)) {
+          continue;
+        }
+        final tags = entry.metadata.tags;
+        if (!_includeTags.evaluate(tags.contains) || _excludeTags.evaluate(tags.contains)) {
           continue;
         }
         // Each file declares its tests without its path, which leads the name.

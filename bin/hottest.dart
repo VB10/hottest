@@ -146,6 +146,8 @@ Run it in the project, after pub get. Without paths it runs test/.
 Select tests
   --name=<text>                 Only tests whose name contains the text.
   --exclude=<file>[,<file>]     Leave out these test files.
+  --tags=<selector>             Only tests whose tags match, repeatable.
+  --exclude-tags=<selector>     Leave out tests whose tags match, repeatable.
   --total-shards=<n>            Split the tests into n shards,
   --shard-index=<i>             and run shard i, from 0.
   --test-randomize-ordering-seed=<n|random>
@@ -337,6 +339,39 @@ String _runSdk(String argument, List<String> command, List<String> args) {
   }
   return result.stdout as String;
 }
+
+/// The options that take a value, `--name=value`, besides [_sdkFlags].
+const _valueOptions = {
+  'name',
+  'tags',
+  'tag',
+  'exclude-tags',
+  'exclude-tag',
+  'exclude',
+  'total-shards',
+  'shard-index',
+  'test-randomize-ordering-seed',
+  'workers',
+  'dart-define',
+  'dart-flags',
+  'coverage-path',
+  'file-reporter',
+  'fill-package-kernels-after',
+};
+
+/// The options without a value.
+const _switches = {
+  'watch',
+  'isolate-files',
+  'fresh-worker-per-test',
+  'allow-network',
+  'check-static-state',
+  'no-asserts',
+  'force-compile',
+  'verbose',
+  'coverage',
+  'help',
+};
 
 const _sdkFlags = ['flutter-sdk', 'flutter-binary', 'flutter-command', 'dart-sdk', 'dart-binary', 'dart-command'];
 
@@ -1049,6 +1084,8 @@ class _Options {
     this.dartDefines = const [],
     required this.dartFlags,
     required this.name,
+    this.tags = const [],
+    this.excludeTags = const [],
     required this.forceCompile,
     required this.watch,
     required this.excludes,
@@ -1113,6 +1150,20 @@ class _Options {
       ],
       dartFlags: value('dart-flags'),
       name: value('name'),
+      tags: [
+        for (final arg in args)
+          if (arg.startsWith('--tags='))
+            arg.substring('--tags='.length)
+          else if (arg.startsWith('--tag='))
+            arg.substring('--tag='.length),
+      ],
+      excludeTags: [
+        for (final arg in args)
+          if (arg.startsWith('--exclude-tags='))
+            arg.substring('--exclude-tags='.length)
+          else if (arg.startsWith('--exclude-tag='))
+            arg.substring('--exclude-tag='.length),
+      ],
       forceCompile: args.contains('--force-compile'),
       watch: watch,
       freshWorkerPerTest: args.contains('--fresh-worker-per-test'),
@@ -1142,6 +1193,18 @@ class _Options {
           if (arg.startsWith('-') && !arg.startsWith('--')) {
             throw _UsageException('Unknown option $arg, hottest only takes long options like --name=');
           }
+          // An option hottest left out silently, like --plain-name, would
+          // run other tests than asked.
+          if (arg.startsWith('--')) {
+            final name = arg.substring(2).split('=').first;
+            final takesValue = _valueOptions.contains(name) || _sdkFlags.contains(name);
+            if (!takesValue && !_switches.contains(name)) {
+              throw _UsageException('Unknown option $arg, hottest --help lists the options');
+            }
+            if (takesValue != arg.contains('=')) {
+              throw _UsageException(takesValue ? '$arg needs a value: --$name=<value>' : '$arg takes no value');
+            }
+          }
         }
         final paths = args.where((it) => !it.startsWith('--')).toList();
         return paths.isEmpty ? const ['test'] : paths;
@@ -1156,6 +1219,13 @@ class _Options {
   final List<String> dartDefines;
   final String? dartFlags;
   final String? name;
+
+  /// `--tags` selectors, which a test's tags must all match, as in
+  /// `flutter test`.
+  final List<String> tags;
+
+  /// `--exclude-tags` selectors, a test whose tags match any is left out.
+  final List<String> excludeTags;
   final bool forceCompile;
   final bool watch;
 
@@ -3871,6 +3941,8 @@ class _Worker {
         if (files != null) 'HOTTEST_FILES': files.join('\n'),
         if (!locate) 'HOTTEST_LOCATE': 'false',
         if (defaultBinding) 'HOTTEST_DEFAULT_BINDING': 'true',
+        if (options.tags.isNotEmpty) 'HOTTEST_TAGS': jsonEncode(options.tags),
+        if (options.excludeTags.isNotEmpty) 'HOTTEST_EXCLUDE_TAGS': jsonEncode(options.excludeTags),
       },
     );
     return _Worker._(id, process);
