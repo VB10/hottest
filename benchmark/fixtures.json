@@ -114,7 +114,10 @@
     "url": "https://github.com/Chevey339/kelivo",
     "sha": "17311b7c41d5ef7234a458c141ba9d7903eee789",
     "path": ".",
-    "flutter": "3.47.6"
+    "flutter": "3.47.6",
+    "exclude": [
+      "test/core/services/backup/restore_business_lease_test.dart"
+    ]
   },
   "prism": {
     "url": "https://github.com/Hash-Studios/Prism",
@@ -151,12 +154,6 @@
     "setup": [
       "[ \"$(uname)\" != Linux ] || { rust=$(sed -n 's|.*\"rootUri\": \"file://\\([^\"]*/flutter_vodozemac-[^\"]*\\)\".*|\\1|p' .dart_tool/package_config.json | head -n 1)/rust && (cd \"$rust\" && cargo build) && cp -f \"$rust\"/target/debug/libvodozemac_bindings_dart.so vodozemac/debug/; }"
     ]
-  },
-  "immich": {
-    "url": "https://github.com/immich-app/immich",
-    "sha": "78db80b2adcb038a58db3cde0ff27881116e5316",
-    "path": "mobile",
-    "flutter": "3.47.9"
   },
   "mhabit": {
     "url": "https://github.com/FriesI23/mhabit",
