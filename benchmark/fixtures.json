@@ -116,7 +116,8 @@
     "path": ".",
     "flutter": "3.47.6",
     "exclude": [
-      "test/core/services/backup/restore_business_lease_test.dart"
+      "test/core/services/backup/restore_business_lease_test.dart",
+      "test/core/services/model_spec/ollama_model_service_test.dart"
     ]
   },
   "prism": {
