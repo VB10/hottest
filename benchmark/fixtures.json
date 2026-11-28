@@ -105,7 +105,10 @@
     "url": "https://github.com/matthiasn/lotti",
     "sha": "f2218ea93bae09d4c79080db3abd27542aedf8c9",
     "path": ".",
-    "flutter": "3.47.9"
+    "flutter": "3.47.9",
+    "args": [
+      "--exclude-tags=eval-live"
+    ]
   },
   "kelivo": {
     "url": "https://github.com/Chevey339/kelivo",

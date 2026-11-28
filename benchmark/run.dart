@@ -123,11 +123,15 @@ Future<void> _main(List<String> arguments) async {
       _fail('$root is not prepared, run benchmark/prepare.dart first');
     }
     final isDart = fixture['dart'] == true;
+    // What the project's CI passes to flutter test, like
+    // --exclude-tags=eval-live for tests that need an API key. Both get it.
+    final runnerArgs = [...?(fixture['args'] as List?)?.cast<String>()];
     final officialBase = [
       if (isDart) '$flutterRoot/bin/dart' else '$flutterRoot/bin/flutter',
       'test',
       if (_concurrency != null) '--concurrency=$_concurrency',
       '--reporter=expanded',
+      ...runnerArgs,
     ];
     // `flutter test` lets tests reach the network, like Flutter's golden
     // comparator, so hottest gets it too.
@@ -136,6 +140,7 @@ Future<void> _main(List<String> arguments) async {
       if (_concurrency != null) '--workers=$_concurrency',
       '--allow-network',
       if (isDart) '--dart-binary=$flutterRoot/bin/dart',
+      ...runnerArgs,
     ];
     // Files left out on every machine, like goldens that Skia Gold only
     // accepts from Flutter's own CI. Both runners get the same list.
