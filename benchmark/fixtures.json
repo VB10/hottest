@@ -119,7 +119,8 @@
     "path": ".",
     "setup": [
       "tool/write_firebase_options_stub.sh"
-    ]
+    ],
+    "flutter": "3.47.9"
   },
   "plezy": {
     "url": "https://github.com/edde746/plezy",
@@ -135,7 +136,8 @@
   "apidash": {
     "url": "https://github.com/foss42/apidash",
     "sha": "231839a1e186d00c10fb5880ea38dbbfc40c901b",
-    "path": "."
+    "path": ".",
+    "flutter": "3.44.9"
   },
   "twake": {
     "url": "https://github.com/linagora/twake-on-matrix",

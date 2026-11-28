@@ -31,6 +31,10 @@ late final String _defaultFlutterRoot;
 /// The parallelism both runners get, null for the default of each.
 late final int? _concurrency;
 late final Directory _logDir;
+
+/// Whether any run is timed. Without, `--scenarios=none`, no run waits for
+/// test processes of others on the machine.
+var _timed = true;
 var _logIndex = 0;
 
 /// The stand-in for Skia Gold of the fixture that runs, see gold_cache.dart.
@@ -69,6 +73,7 @@ Future<void> _main(List<String> arguments) async {
     for (final scenario in args['scenarios']?.split(',') ?? ['warm', 'edit', 'cold', 'watch'])
       if (scenario != 'none') scenario,
   ];
+  _timed = scenarios.isNotEmpty;
 
   final stamp = DateTime.now().toUtc().toIso8601String().replaceAll(':', '').split('.').first;
   final outDir = Directory('${_benchmarkDir.path}/results/$stamp')..createSync(recursive: true);
@@ -462,6 +467,9 @@ bool _sameCounts(Map<String, int>? a, Map<String, int>? b) {
 /// Waits until no test process of either runner is left, like the package
 /// kernels hottest compiles after it exited, so no run pays for another.
 Future<void> _waitIdle() async {
+  if (!_timed) {
+    return;
+  }
   final deadline = DateTime.now().add(const Duration(minutes: 10));
   while (DateTime.now().isBefore(deadline)) {
     final result = await Process.run('pgrep', [
