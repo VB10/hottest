@@ -3334,15 +3334,10 @@ class _WorkerPool {
           final (file, name) = _split(names[index]);
           progress.started(worker.id, file, name);
           final roundTrip = Stopwatch()..start();
-          final result = await _untilHung(
-            pending[i],
-            declarations[index].timeoutMs,
-            (limit) {
-              hung = true;
-              return _Result(limit.inMilliseconds, [_hungMessage(limit)], worker.log);
-            },
-            sharedLimit: isOwn ? null : _sharedLimit(_history.timings[names[index]]),
-          );
+          final result = await _untilHung(pending[i], declarations[index].timeoutMs, (limit) {
+            hung = true;
+            return _Result(limit.inMilliseconds, [_hungMessage(limit)], worker.log);
+          }, sharedLimit: isOwn ? null : _sharedLimit(_history.timings[names[index]]));
           results[index] = result;
           // The round trip, as thousands of tiny tests take mostly that.
           // Known with the first test of the file, before it is shared.
@@ -3793,6 +3788,10 @@ class _WorkerPool {
 
 class _Worker {
   _Worker._(this.id, this._process) {
+    // A worker that exits on its own before its exit code arrives closes the
+    // pipe under the next command, like EXIT at the end of a run. Its exit
+    // code tells, the write error would crash hottest after all tests passed.
+    _process.stdin.done.ignore();
     _process.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen(_onLine);
     _process.stderr.transform(utf8.decoder).listen(_log.write);
     _process.exitCode.then((code) {

@@ -268,9 +268,8 @@ Future<Map<String, dynamic>> _compare(
     for (final runner in order) {
       await prepare?.call();
       final run = await _run(name, scenario, runner == 'official' ? official : hottest, root);
-      // A suite that fails on this machine is still a fair comparison when
-      // both runners fail the same tests.
-      run.valid = sameTests && (run.exitCode == 0) == (expected?['failed'] == 0) && _sameCounts(run.counts, expected);
+      // Only a green run counts: every test passed or skipped, exit code 0.
+      run.valid = sameTests && run.exitCode == 0 && run.counts?['failed'] == 0 && _sameCounts(run.counts, expected);
       // A run that waited on Skia Gold measured its rate limit, see gold_cache.dart.
       if ((run.goldMisses ?? 0) > 0) {
         run.valid = false;

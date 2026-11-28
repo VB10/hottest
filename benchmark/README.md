@@ -45,7 +45,7 @@ dart benchmark/run.dart --flutter-root=<flutter sdk> --fixtures-file=top_package
 
 Left out are the packages that live in the Dart SDK repository (vm_service, analyzer, meta, frontend_server_client, dds, dds_service_extensions), the ones without tests (web, json_annotation, lints, flutter_lints, node_preamble), and win32, jni and devtools_shared, whose tests need setup a Mac lacks.
 Some tests need more on the machine: the `test` package Node and Chrome, `sse` and `webdriver` chromedriver.
-Without them both runners fail those tests, and the comparison still holds when they fail the same ones.
+Without them those tests fail, and the package has no valid sample on that machine.
 
 ## Rules
 
@@ -55,7 +55,8 @@ Without them both runners fail those tests, and the comparison still holds when 
   Both write a JSON report of it, and the outcome of every test must be the same in both, by file and name.
   Otherwise every sample of the fixture is invalid, and the results list the tests that differ.
   The reference run of `flutter test` records its passed, skipped and failed counts.
-  A sample whose counts differ, or whose exit code disagrees with them, is marked invalid in the results.
+- **Only green runs count.** A sample with a failed test, an exit code other than 0, or other counts than the reference is marked invalid in the results.
+  A fixture that fails a test on a machine has no valid sample there.
   A flaky test of hottest passed in a fresh worker, so it counts as passed, and the sample records it as flaky.
 - **Same network.** hottest blocks the network by default, `flutter test` does not, so hottest runs with `--allow-network`.
   Without it, Flutter's golden comparator would skip its comparisons under hottest.
