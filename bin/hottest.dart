@@ -1562,7 +1562,8 @@ Future<File> _writeEntry(List<String> testFiles, {required _Sdk sdk}) async {
   }
   buffer
     ..writeln('}')
-    ..writeln('Future<void> main() {');
+    ..writeln('Future<void> main() {')
+    ..writeln('  startNetwork();');
   if (flutter) {
     // Files that are fine with the default binding declare on it, a file
     // that wants another one fails to install it, see declareFile.

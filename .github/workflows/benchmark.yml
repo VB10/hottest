@@ -71,6 +71,8 @@ jobs:
           # does not download.
           "$FLUTTER_ROOT_DIR/bin/flutter" precache
           echo "$FLUTTER_ROOT_DIR/bin" >> "$GITHUB_PATH"
+      - name: hottest's dependencies
+        run: dart pub get
       - name: puro2
         # Installs the Flutter version a fixture pins, see benchmark/sdk.dart.
         run: |

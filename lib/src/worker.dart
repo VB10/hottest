@@ -38,6 +38,22 @@ const String protocolPrefix = '\u0001HOTTEST ';
 ///   binding when a test or the declaration before it installed one
 ///
 /// Output a test prints is captured and only reported when the test fails.
+/// The network of the worker, first thing in the entry's main, before a
+/// test binding mocks HTTP.
+void startNetwork() {
+  // The binding replaces it with its own mock once a file installs it.
+  if (!_allowNetwork) {
+    HttpOverrides.global = _NoNetwork();
+  }
+  // flutter test's bootstrap connects to the tool with a WebSocket before
+  // the test's main, which creates dart:io's one HttpClient of every
+  // WebSocket.connect without a custom client. So a test's WebSocket reaches
+  // the network there also with the binding's mock, which answers HTTP with
+  // 400. A connect to a closed loopback port creates it the same way here,
+  // with hottest's own network rule.
+  WebSocket.connect('ws://127.0.0.1:1').ignore();
+}
+
 Future<void> runWorker(
   Future<void> Function() testMain,
   Future<void> Function(Future<void> Function() testMain) testExecutable,
@@ -50,10 +66,6 @@ Future<void> runWorker(
   // would exit. flutter test's channel to the runner keeps it open.
   final keepAlive = RawReceivePort();
   unawaited(done.future.whenComplete(keepAlive.close));
-  // The binding replaces it with its own mock once a file installs it.
-  if (!_allowNetwork) {
-    HttpOverrides.global = _NoNetwork();
-  }
   runZonedGuarded(() => _runWorker(testMain, testExecutable).then(done.complete), (error, stack) {
     final errors = _currentErrors;
     if (errors != null) {

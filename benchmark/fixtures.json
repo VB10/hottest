@@ -147,7 +147,10 @@
     "sha": "c73b56279529c7d1d21f498f29b9806904288025",
     "path": ".",
     "flutter": "3.47.8",
-    "build_runner": true
+    "build_runner": true,
+    "setup": [
+      "[ \"$(uname)\" != Linux ] || { rust=$(sed -n 's|.*\"rootUri\": \"file://\\([^\"]*/flutter_vodozemac-[^\"]*\\)\".*|\\1|p' .dart_tool/package_config.json | head -n 1)/rust && (cd \"$rust\" && cargo build) && cp -f \"$rust\"/target/debug/libvodozemac_bindings_dart.so vodozemac/debug/; }"
+    ]
   },
   "immich": {
     "url": "https://github.com/immich-app/immich",
@@ -159,7 +162,10 @@
     "url": "https://github.com/FriesI23/mhabit",
     "sha": "d54493c59eceae4aca8f9f585a41c2189c910aa9",
     "path": ".",
-    "flutter": "3.47.9"
+    "flutter": "3.47.9",
+    "setup": [
+      "[ \"$(uname)\" != Linux ] || pkg-config --exists gtk+-3.0 x11 xi || { sudo apt-get update -y && sudo apt-get install -y pkg-config libgtk-3-dev libx11-dev libxi-dev; }"
+    ]
   },
   "zulip": {
     "url": "https://github.com/zulip/zulip-flutter",
