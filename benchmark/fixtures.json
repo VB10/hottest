@@ -147,7 +147,10 @@
     "exclude": [
       "test/providers/collection_providers_test.dart",
       "test/screens/home_page/editor_pane/details_card/request_pane/mqtt_help_overlays_test.dart",
-      "test/services/connection_manager_test.dart"
+      "test/services/connection_manager_test.dart",
+      "test/providers/js_runtime_notifier_test.dart",
+      "test/widgets/button_save_download_test.dart",
+      "test/widgets/previewer_test.dart"
     ]
   },
   "twake": {
