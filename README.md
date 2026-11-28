@@ -21,7 +21,7 @@ Measured across **8 popular open-source Flutter & Dart packages** (231 sequentia
 | **Full suite after a 1-line `lib/` edit** | `9.03 s` (`fluent_ui`) | **`3.10 s`** | **2.9× faster** (`-5.93 s`) |
 | **Pure Dart suite (`dart test`)** | `4.23 s` (`bloc`) | **`1.23 s`** | **3.5× faster** (`-3.01 s`) |
 | **Time to first red failure** | `6.96 s` (`fluent_ui`) | **`1.42 s`** | **4.9× faster** (`-5.55 s`) |
-| **Fresh git worktree / CI compile** | `4.29 s` (cold compile) | **`0.61 s`** | **7.0× faster** (`-3.68 s`) |
+| **Fresh git worktree compile** | `4.29 s` (cold compile) | **`0.95 s`** | **4.5× faster** (`-3.34 s`) |
 | **Breaking a 9 s single-file wall** | `9.00 s` (`go_router_test.dart`) | **`2.33 s`** (all 482 tests) | **3.9× faster than 1 file** |
 
 <picture>
@@ -68,7 +68,6 @@ Every piece of `hottest` exists to delete wasted seconds from your test loop:
 | **Warm worker pool** | Spawning a new `flutter_tester` per test file | **0.97 – 3.02 s / run** | **1.5× – 2.3×** |
 | **Single entrypoint + incremental kernel** | Cold recompiling Flutter & pub packages every run | **3.35 – 4.28 s / run** | **6.7× – 330×** compile |
 | **Intra-file work stealing + longest-first** | One giant test file holding up every other CPU core | **up to 6.67 s / run** | **3.9×** vs slowest file |
-| **Virtual-root shared kernel cache** | Recompiling from scratch in new worktrees & CI | **3.32 – 3.68 s / run** | **6.9× – 7.0×** compile |
 | **Per-package kernel cache** | Cold compiles after `pubspec.lock` changes or new repos | **3.20 – 3.34 s / run** | **4.5× – 5.7×** compile |
 | **Failed-first ordering** | Waiting for passing files before re-running the red one | **1.98 – 5.55 s** to red | **4.0× – 4.9×** |
 | **Cached & parallel asset bundling** | Re-bundling unchanged `build/unit_test_assets` | **0.60 – 0.80 s / run** | **~30×** (`0 ms` wait) |
@@ -111,14 +110,11 @@ In `flutter test`, one huge test file pins an entire run to a single CPU core. `
 - On `go_router`, `go_router_test.dart` alone takes **9.00 s** sequentially (forcing `flutter test` to an **8.89 s** wall time). `hottest` steals tests from it across warm workers and finishes **all 482 tests in 2.33 s** — **3.9× faster than that single file alone** (saving **6.67 s**).
 - Reusing recorded test timings from `~/.cache/hottest/kernel` shaves an additional **0.67 s** (`fluent_ui`) to **1.41 s** (`go_router`) off the test phase compared to running blind.
 
-### 5. Virtual-Root Shared Kernel Cache (`org-dartlang-root:///`) — *saves 3.32 – 3.68 s per fresh checkout or CI job*
+### 5. Kernel Cache — *an incremental first compile on CI*
 
-`hottest` maps project paths under a virtual root (`org-dartlang-root:///`) so compiled kernels contain zero checkout-specific filesystem paths. Create a new `git worktree`, clone into a fresh folder, or restore `~/.cache/hottest` in GitHub Actions — and your very first compile is already incremental:
+`hottest` keeps the compiled kernel of each checkout in `~/.cache/hottest/kernel`, keyed by its path, the SDK, the compile flags and `pubspec.lock`. Restore `~/.cache/hottest` in GitHub Actions, whose checkout path stays the same from job to job, and the first compile of a job is already incremental.
 
-- `fluent_ui` fresh checkout compile: `4.29 s` → **`0.61 s`** (**7.0× faster**, saves **3.68 s**; total run `7.09 s` → **`2.97 s`**)
-- `go_router` fresh checkout compile: `3.88 s` → **`0.56 s`** (**6.9× faster**, saves **3.32 s**; total run `7.78 s` → **`3.29 s`**)
-
-Stack traces, compile errors, and test locations still print with real file paths.
+The kernel names the files by their real paths, like `flutter test`. A test that finds its own file through a stack frame or `Platform.script`, as snapshot and approval libraries do, reads the right file. A new `git worktree` or a clone into another folder therefore has no kernel of its own yet and compiles from the per-package kernels below.
 
 ### 6. Per-Package Kernel Cache — *saves 3.20 – 3.34 s after `pubspec.lock` bumps or on brand-new projects*
 
@@ -174,7 +170,7 @@ ln -s "$PWD/bin/hottest" ~/.local/bin/hottest
 
 ### Faster CI in 4 Lines
 
-Cache `~/.cache/hottest` keyed by `pubspec.lock` so fresh CI runners inherit your virtual-root kernel, per-package kernels, and test timing profile:
+Cache `~/.cache/hottest` keyed by `pubspec.lock` so fresh CI runners inherit your kernel, per-package kernels, and test timing profile:
 
 ```yaml
 - uses: actions/cache@v4
@@ -205,7 +201,7 @@ Because workers reuse isolates across tests, state a test leaks into globals or 
 
 `hottest` is an experiment — and a proof of concept. Flutter developers lose hours every week waiting on `flutter test` to boot processes, recompile unchanged packages, and wait on single-threaded straggler files.
 
-You shouldn't need a third-party test runner to get sub-second watch loops, warm workers, cross-worktree kernel caches, or intra-file work stealing. **I'd love to see the best parts of `hottest` upstreamed into the official `flutter test` and `dart test` runners.** Until then, give it a spin, try it on your own suites, and open an issue with your numbers or ideas.
+You shouldn't need a third-party test runner to get sub-second watch loops, warm workers, shared kernel caches, or intra-file work stealing. **I'd love to see the best parts of `hottest` upstreamed into the official `flutter test` and `dart test` runners.** Until then, give it a spin, try it on your own suites, and open an issue with your numbers or ideas.
 
 ---
 

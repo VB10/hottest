@@ -47,7 +47,6 @@ import 'package:hottest/src/static_state.dart';
 import 'package:hottest/src/test_config.dart';
 import 'package:hottest/src/test_on.dart';
 import 'package:hottest/src/test_report.dart';
-import 'package:hottest/src/virtual_root.dart';
 import 'package:vm_service/vm_service.dart' as vm;
 import 'package:vm_service/vm_service_io.dart' as vm_io;
 
@@ -116,16 +115,6 @@ final String hottestRoot =
       final lib? => Directory.fromUri(lib).parent.path,
       null => File.fromUri(Platform.script).parent.parent.path,
     };
-
-/// The directory the compiler knows the project's files relative to.
-final VirtualRoot _virtualRoot = () {
-  final config = jsonDecode(File(_packageConfigPath).readAsStringSync()) as Map;
-  return VirtualRoot.of(
-    current: Directory.current.path,
-    packageConfig: _packageConfigPath,
-    packageRootUris: [for (final package in (config['packages'] as List).cast<Map>()) package['rootUri'] as String],
-  );
-}();
 
 /// The lockfile, here or at the root of a pub workspace.
 final String _lockfilePath = _findUp('pubspec.lock');
@@ -1792,8 +1781,9 @@ Future<({_FrontendServer compiler, File entry, Map<String, String> broken})> _co
 /// worktree, in a fresh clone.
 ///
 /// The frontend server starts from it and compiles the sources whose content
-/// changed, usually a few of the project's. The kernel holds no path of the
-/// checkout, see [VirtualRoot], so every checkout of the project shares it.
+/// changed, usually a few of the project's. The kernel names the files by
+/// their paths, as `flutter test` does: a test that reads its own file from a
+/// stack frame or `Platform.script` finds it. So each checkout has its own.
 /// After a change of the dependencies the compile starts from the package
 /// kernels instead, see [_PackageKernels]. Caching `~/.cache/hottest` on CI,
 /// next to the pub cache, keeps both there.
@@ -2157,10 +2147,8 @@ String _kernelCachePath(_Sdk sdk, _Options options) {
   final cache = Platform.environment['XDG_CACHE_HOME'] ?? '$home/.cache';
   final lockfile = File(_lockfilePath);
   final key = stableHash([
-    // The kernel names the project's files by their place below the virtual
-    // root, which is the same in every checkout unless a path dependency
-    // lies outside the repository.
-    _virtualRoot.relative(Directory.current.path),
+    // The kernel names the project's files by their paths.
+    Directory.current.path,
     sdk.frontendServer,
     // The defines among them change constants, which a compile from the
     // kernel keeps.
@@ -2229,13 +2217,8 @@ List<String> _flutterVersionDefines(String flutterRoot) {
   ];
 }
 
-/// What the compiler knows [path] by: a URI of [root], or the path itself.
-String _uriOf(VirtualRoot? root, String path) {
-  return root == null ? path : root.uriOf(path, current: Directory.current.path);
-}
-
 class _FrontendServer {
-  _FrontendServer._(this._process, this._root) {
+  _FrontendServer._(this._process) {
     _process.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen(_onLine);
     _process.stderr.transform(utf8.decoder).listen(_output.write);
     // Without this, a compiler that crashed left the compile waiting with
@@ -2250,8 +2233,6 @@ class _FrontendServer {
   }
 
   static Future<_FrontendServer> start(_Sdk sdk, File dill, _Options options) async {
-    // Hot reload and the watcher go by the real paths of the files.
-    final root = options.watch ? null : _virtualRoot;
     final nativeAssets = _nativeAssets;
     final process = await Process.start(sdk.aotRuntime, [
       sdk.frontendServer,
@@ -2259,19 +2240,17 @@ class _FrontendServer {
       '--incremental',
       // Lists every source it reads, so the runner can watch them.
       '--print-incremental-dependencies',
-      if (root != null) ...['--filesystem-root', root.path, '--filesystem-scheme', VirtualRoot.scheme],
       if (nativeAssets != null) ...['--native-assets', nativeAssets.uri.toString()],
       '--packages',
-      _uriOf(root, _packageConfigPath),
+      _packageConfigPath,
       '--output-dill',
       dill.path,
       if (dill.existsSync()) ...['--initialize-from-dill', dill.path],
     ]);
-    return _FrontendServer._(process, root);
+    return _FrontendServer._(process);
   }
 
   /// Null when the compiler knows the files by their real paths.
-  final VirtualRoot? _root;
 
   final Process _process;
   final _output = StringBuffer();
@@ -2285,7 +2264,7 @@ class _FrontendServer {
   List<String> get sourcePaths {
     return [
       for (final uri in sources)
-        if (uri.scheme == 'file') uri.toFilePath() else ?_root?.fileOf(uri),
+        if (uri.scheme == 'file') uri.toFilePath(),
     ]..sort();
   }
 
@@ -2315,14 +2294,14 @@ class _FrontendServer {
       _result?.complete(errors == 0 ? parts[1] : null);
       return;
     }
-    _output.writeln(_root?.inPaths(line) ?? line);
+    _output.writeln(line);
   }
 
   /// Full compile, returns the written dill.
   Future<String> compile(File entry) async {
     _output.clear();
     final result = _result = Completer();
-    _process.stdin.writeln('compile ${_uriOf(_root, entry.path)}');
+    _process.stdin.writeln('compile ${entry.path}');
     final dill = await result.future;
     if (dill == null) {
       throw _CompileError(_output.toString());
@@ -3924,9 +3903,7 @@ class _Worker {
 
   String get log => _log.toString();
 
-  void _onLine(String rawLine) {
-    // Stack traces and test locations with the files they mean.
-    final line = _virtualRoot.inFileUris(rawLine);
+  void _onLine(String line) {
     final start = line.indexOf(_protocolPrefix);
     if (start < 0) {
       const marker = 'The Dart VM service is listening on ';
