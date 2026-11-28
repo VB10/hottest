@@ -483,6 +483,23 @@ List<String> _differences(String root, String officialReport, String hottestRepo
   if (official == null || hottest == null) {
     return ['no report: ${official == null ? officialReport : hottestReport}'];
   }
+  // A file dart test skips as a whole, as one `(suite)`, the other runner may
+  // report as its tests, all skipped.
+  String fileOf(String key) => key.substring(0, key.indexOf(': '));
+  bool allSkipped(Map<String, List<String>> outcomes, String file) => outcomes.entries
+      .where((it) => fileOf(it.key) == file)
+      .every((it) => it.value.every((outcome) => outcome == 'skipped'));
+  for (final report in [official, hottest]) {
+    for (final key in [...report.keys]) {
+      if (key.endsWith(': (suite)') && report[key]!.every((it) => it == 'skipped')) {
+        final file = fileOf(key);
+        if (allSkipped(official, file) && allSkipped(hottest, file)) {
+          official.removeWhere((key, _) => fileOf(key) == file);
+          hottest.removeWhere((key, _) => fileOf(key) == file);
+        }
+      }
+    }
+  }
   return [
     for (final key in {...official.keys, ...hottest.keys}.toList()..sort())
       if ((official[key]?.join(',') ?? '') != (hottest[key]?.join(',') ?? ''))
@@ -522,8 +539,9 @@ Map<String, List<String>>? _outcomes(String root, String report) {
       case 'testStart':
         final test = event['test'] as Map<String, dynamic>;
         final name = test['name'] as String;
-        // The loading pseudo tests of a runner, and seeds that change every run.
-        if (name.startsWith('loading ') || name == '(suite)' || name == '(setUpAll)' || name == '(tearDownAll)') {
+        // The loading pseudo tests of a runner, and seeds that change every
+        // run. `(suite)` stays: dart test skips a file of `@Skip` with it.
+        if (name.startsWith('loading ') || name == '(setUpAll)' || name == '(tearDownAll)') {
           continue;
         }
         final normalized = name.replaceAll(RegExp(r'\[Random Seed: -?\d+\] ?|seed:[0-9a-f]+'), '');
