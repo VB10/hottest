@@ -2387,11 +2387,14 @@ typedef _Declaration = ({String name, String? url, int? line, int? column, int? 
 /// null without one or outside Flutter.
 /// [undeclarable] are the files of [otherBinding] whose main threw, with the
 /// error, see worker.dart.
+/// [widgetFree] are the declared files without a `testWidgets`, which may
+/// run without a binding, empty outside Flutter.
 typedef _Declared = ({
   List<_Declaration> tests,
   List<String> otherBinding,
   Map<String, String> undeclarable,
   String? binding,
+  List<String> widgetFree,
 });
 
 class _Result {
@@ -2475,20 +2478,9 @@ class _History {
     if (_setUpFile.existsSync()) {
       setUpMs = (jsonDecode(_setUpFile.readAsStringSync()) as Map).cast<String, int>();
     }
-    if (_ownWorkerFile.existsSync()) {
-      final all = (jsonDecode(_ownWorkerFile.readAsStringSync()) as Map).cast<String, String?>();
-      ownWorkerHashes = {
-        for (final MapEntry(key: file, value: hash) in all.entries)
-          if (hash == _hashOfTestFile(file)) file: hash,
-      };
-    }
-    if (_otherBindingFile.existsSync()) {
-      final all = (jsonDecode(_otherBindingFile.readAsStringSync()) as Map).cast<String, String?>();
-      otherBindingHashes = {
-        for (final MapEntry(key: file, value: hash) in all.entries)
-          if (hash == _hashOfTestFile(file)) file: hash,
-      };
-    }
+    ownWorkerHashes = _unchanged(_ownWorkerFile);
+    otherBindingHashes = _unchanged(_otherBindingFile);
+    declaresBindingHashes = _unchanged(_declaresBindingFile);
     if (_orderedFile.existsSync()) {
       final all = (jsonDecode(_orderedFile.readAsStringSync()) as Map).cast<String, Map<String, dynamic>>();
       // A changed file may no longer rely on its order, it runs in parallel
@@ -2498,6 +2490,19 @@ class _History {
           if (entry['hash'] == _hashOfTestFile(file)) file: entry,
       };
     }
+  }
+
+  /// The test files in [json], a map of file to the hash of its content,
+  /// that did not change since.
+  static Map<String, String?> _unchanged(File json) {
+    if (!json.existsSync()) {
+      return {};
+    }
+    final all = (jsonDecode(json.readAsStringSync()) as Map).cast<String, String?>();
+    return {
+      for (final MapEntry(key: file, value: hash) in all.entries)
+        if (hash == _hashOfTestFile(file)) file: hash,
+    };
   }
 
   Map<String, int> timings = {};
@@ -2543,6 +2548,18 @@ class _History {
 
   static File get _otherBindingFile => File('$_outDir/other_binding.json');
 
+  /// Files without a `testWidgets` that install a test binding while they
+  /// declare their tests, like with `TestWidgetsFlutterBinding
+  /// .ensureInitialized()` in their main, by file, with the hash of its
+  /// content. Their tests always see a binding, so they run in the workers
+  /// with the default one, not in those without, see
+  /// `_WorkerPool.bindingFree`.
+  Map<String, String?> declaresBindingHashes = {};
+  Set<String> get declaresBinding => declaresBindingHashes.keys.toSet();
+
+  void markDeclaresBinding(String file) => declaresBindingHashes[file] = _hashOfTestFile(file);
+  static File get _declaresBindingFile => File('$_outDir/declares_binding.json');
+
   void markOrdered(String file, {required String test, required String? reliesOn}) {
     ordered[file] = {'hash': _hashOfTestFile(file), 'test': test, 'reliesOn': reliesOn};
   }
@@ -2555,6 +2572,7 @@ class _History {
     _tearingDownFile.writeAsStringSync(jsonEncode(tearingDown.toList()..sort()));
     _ownWorkerFile.writeAsStringSync(jsonEncode(ownWorkerHashes));
     _otherBindingFile.writeAsStringSync(jsonEncode(otherBindingHashes));
+    _declaresBindingFile.writeAsStringSync(jsonEncode(declaresBindingHashes));
   }
 }
 
@@ -2582,6 +2600,18 @@ class _FreeSlots {
     _free--;
     return true;
   }
+
+  final List<bool Function(_Worker worker)> _takers = [];
+
+  void addTaker(bool Function(_Worker worker) taker) => _takers.add(taker);
+
+  void removeTaker(bool Function(_Worker worker) taker) => _takers.remove(taker);
+
+  /// Hands [worker] with its slot to a pool of its binding that still has
+  /// tests, so a worker of a pool without a binding that got one while it ran
+  /// a test keeps running tests, with the files of that binding. False when
+  /// no pool takes it.
+  bool donate(_Worker worker) => List.of(_takers).any((take) => take(worker));
 }
 
 /// One [_WorkerPool] per test binding, as tests of different bindings can't
@@ -2649,17 +2679,29 @@ class _Pools {
           if (!knownOther.contains(file)) file,
       ],
     );
+    // Its worker starts while the first pool declares, it declares its
+    // files when it gets their tests.
+    final bindingFree = _runsWithoutBinding ? _bindingFreePool() : null;
+    final startingBindingFree = bindingFree?.startEmpty();
     final otherBinding = {
       ...await first.start(),
       for (final file in _testFiles)
         if (knownOther.contains(file)) file,
     };
     _history.markOtherBinding(otherBinding);
-    if (first.declarations.isNotEmpty) {
-      _pools.add(first);
+    if (bindingFree != null) {
+      await startingBindingFree;
+      final moved = first.moveTo(bindingFree, _bindingFreeFiles(first));
+      if (first.declarations.isEmpty) {
+        await first.exit();
+      }
+      if (!moved) {
+        await bindingFree.exit();
+      }
     }
+    _pools.addAll([first, ?bindingFree].where((it) => it.declarations.isNotEmpty));
     if (otherBinding.isNotEmpty) {
-      await _groupByBinding(otherBinding, host: first.declarations.isEmpty ? null : first);
+      await _groupByBinding(otherBinding, host: _pools.firstOrNull);
     }
     // By the time the tests took last time, as tests of one binding can take
     // far longer than those of another. Tests without a time count as the
@@ -2677,12 +2719,52 @@ class _Pools {
     final counts = shareWorkers(_options.workers, [for (final pool in _pools) weight(pool)]);
     await Future.wait([for (final (i, pool) in _pools.indexed) pool.grow(counts[i])]);
     if (_pools.length > 1) {
-      stdout.writeln(
-        '${_pools.length} test bindings: '
-        '${_pools.map((it) => '${it.declarations.length} tests in ${it.workerCount} workers').join(', ')}',
-      );
+      String describe(_WorkerPool pool) {
+        return '${pool.declarations.length} tests in ${pool.workerCount} workers${pool.bindingFree ? ' without one' : ''}';
+      }
+
+      stdout.writeln('${_pools.length} test bindings: ${_pools.map(describe).join(', ')}');
     }
     return _names;
+  }
+
+  /// Whether files that declare no `testWidgets` run in workers without a
+  /// test binding, like in `flutter test`, where a file only sees a binding
+  /// when it installs one. In a worker with the default binding a
+  /// `ChangeNotifier` reports errors through the binding, for example, and a
+  /// test that expects it to throw passes there but fails in `flutter test`.
+  ///
+  /// Only when the workers know the type of their binding, which only
+  /// asserts record, see [_bindingFreeFiles]. Isolated files run without a
+  /// binding anyway.
+  bool get _runsWithoutBinding => _sdk.isFlutter && !_options.isolateFiles;
+
+  _WorkerPool _bindingFreePool() {
+    return _WorkerPool(
+      _sdk,
+      _dill,
+      _options,
+      _history,
+      _freeSlots,
+      files: const {},
+      firstId: 500000,
+      bindingFree: true,
+      allFiles: _testFiles,
+    );
+  }
+
+  /// The files of [first], which declared them on the default binding,
+  /// that run without one: no `testWidgets` declares a test of theirs, and
+  /// they did not install a binding while they declared in an earlier run.
+  ///
+  /// None when [first] does not know its binding: without asserts no worker
+  /// can tell that a file or a test installed one, and these files share the
+  /// workers with the default binding, as before.
+  Set<String> _bindingFreeFiles(_WorkerPool first) {
+    if (first.binding == null) {
+      return const {};
+    }
+    return {...first.widgetFree}.difference(_history.declaresBinding);
   }
 
   /// Declares each of [files], which want another binding than the default
@@ -2842,6 +2924,7 @@ class _WorkerPool {
     required this.files,
     required int firstId,
     this.findsBindings = false,
+    this.bindingFree = false,
     this.allFiles = const [],
   }) : _nextId = firstId,
        _firstId = firstId;
@@ -2874,6 +2957,20 @@ class _WorkerPool {
   /// fail to install theirs and go to another pool.
   final bool findsBindings;
 
+  /// Whether this pool's workers start without a test binding and run the
+  /// files that install none, see `_Pools._runsWithoutBinding`. A worker
+  /// that got a binding from a file or a test runs the rest of that file,
+  /// as the file's later tests see it in `flutter test` too, then goes to
+  /// the pool of that binding, see [_FreeSlots.donate].
+  final bool bindingFree;
+
+  /// The type of the binding of the pool's workers, from its first one.
+  String? binding;
+
+  /// The declared files of this pool that declare no `testWidgets`, see
+  /// [_Declared.widgetFree].
+  final Set<String> widgetFree = {};
+
   /// Slots other pools no longer need, which this one takes while it has
   /// tests left.
   final _FreeSlots _freeSlots;
@@ -2897,17 +2994,18 @@ class _WorkerPool {
   /// The tests of the program, in declaration order.
   List<_Declaration> declarations = const [];
 
-  Future<List<_Declaration>>? _located;
+  /// The tests by name with where they are declared, see [_locate].
+  Future<Map<String, _Declaration>>? _located;
 
   /// [declarations] with where each test is declared, when a file report
-  /// asked for it.
+  /// asked for it. The tests of own worker files join after the pool
+  /// located its tests, they stay as they are.
   Future<List<_Declaration>> get locatedDeclarations async {
-    final located = await _located?.catchError((Object _) => declarations);
+    final located = await _located?.catchError((Object _) => <String, _Declaration>{});
     if (located == null) {
       return declarations;
     }
-    // The tests of own worker files join after the pool located its tests.
-    return [...located, ...declarations.skip(located.length)];
+    return [for (final declaration in declarations) located[declaration.name] ?? declaration];
   }
 
   /// Starts the workers and returns the files they left out for their
@@ -2924,6 +3022,7 @@ class _WorkerPool {
     var worker = await _Worker.start(_nextId++, _sdk, _dill, _options, files, defaultBinding: findsBindings);
     final declared = await worker.ready;
     declarations = declared.tests;
+    _recordBindings([declared]);
     if (declarations.isEmpty) {
       await worker.exit();
       return declared.otherBinding;
@@ -2954,6 +3053,7 @@ class _WorkerPool {
     final declared = await Future.wait(workers.map((it) => it.ready));
     final otherBinding = {for (final it in declared) ...it.otherBinding};
     declarations = _merge(declared);
+    _recordBindings(declared);
     if (declarations.isEmpty) {
       await Future.wait(workers.map((it) => it.exit()));
       return otherBinding.toList();
@@ -2984,6 +3084,51 @@ class _WorkerPool {
     return otherBinding.toList();
   }
 
+  /// The binding of the pool's workers and the files of [declared] without
+  /// a `testWidgets`.
+  void _recordBindings(List<_Declared> declared) {
+    binding = declared.first.binding;
+    final tested = {for (final declaration in declarations) _split(declaration.name).$1};
+    widgetFree.addAll([
+      for (final it in declared)
+        for (final file in it.widgetFree)
+          if (tested.contains(file)) file,
+    ]);
+  }
+
+  /// Starts a worker that declares no file yet, for a pool without a test
+  /// binding, before [moveTo] tells its files.
+  Future<void> startEmpty() async {
+    final worker = await _spawn();
+    _workers.add(worker);
+    _shards.add(const {});
+    await worker.ready;
+  }
+
+  /// Moves [moving] of this pool's files with their tests to [other], which
+  /// already started its workers. Their tests in this pool's workers, which
+  /// declared them already, never run. False when none of them is here.
+  bool moveTo(_WorkerPool other, Set<String> moving) {
+    bool isMoving(_Declaration declaration) => moving.contains(_split(declaration.name).$1);
+    final moved = declarations.where(isMoving).toList();
+    if (moved.isEmpty) {
+      return false;
+    }
+    declarations = [
+      for (final declaration in declarations)
+        if (!isMoving(declaration)) declaration,
+    ];
+    files = {for (final declaration in declarations) _split(declaration.name).$1};
+    _indexFiles();
+    other
+      ..files = {for (final declaration in moved) _split(declaration.name).$1}
+      ..declarations = moved
+      .._indexFiles();
+    // This pool locates them already.
+    other._located = _located;
+    return true;
+  }
+
   /// [files] in [count] shards that take about as long to declare and run,
   /// by the time their tests took last time, the longest first.
   List<Set<String>> _shard(List<String> files, int count) {
@@ -3008,10 +3153,16 @@ class _WorkerPool {
   /// counts once.
   List<_Declaration> _merge(List<_Declared> declared) {
     final byFile = <String, List<_Declaration>>{};
+    final own = files;
     for (final it in declared) {
       final ofWorker = <String, List<_Declaration>>{};
       for (final declaration in it.tests) {
-        (ofWorker[_split(declaration.name).$1] ??= []).add(declaration);
+        final file = _split(declaration.name).$1;
+        // Workers that started with every file still declare those another
+        // pool took over, see [moveTo].
+        if (own == null || own.contains(file)) {
+          (ofWorker[file] ??= []).add(declaration);
+        }
       }
       for (final MapEntry(:key, :value) in ofWorker.entries) {
         byFile.putIfAbsent(key, () => value);
@@ -3044,7 +3195,7 @@ class _WorkerPool {
   /// Only file reports list where tests are. That takes a stack trace per
   /// test, slow for thousands, so workers of their own find out, split by
   /// file, while the tests run.
-  Future<List<_Declaration>> _locate() async {
+  Future<Map<String, _Declaration>> _locate() async {
     final testsPerFile = <String, int>{};
     for (final declaration in declarations) {
       testsPerFile.update(_split(declaration.name).$1, (count) => count + 1, ifAbsent: () => 1);
@@ -3067,11 +3218,10 @@ class _WorkerPool {
           }
         }),
     ]);
-    final byName = {
+    return {
       for (final tests in located)
         for (final test in tests) test.name: test,
     };
-    return [for (final declaration in declarations) byName[declaration.name] ?? declaration];
   }
 
   /// How many tests or files run at the same time.
@@ -3288,25 +3438,77 @@ class _WorkerPool {
       }
     }
 
-    _freeSlots.addListener(takeFreeSlot);
+    // Watch mode and the static state check keep their workers.
+    final keepsWorkers = _options.watch || _options.checkStaticState;
+
+    // A warm worker of a pool without a binding that got this pool's one,
+    // with its slot, see [_FreeSlots.donate].
+    bool takeWorker(_Worker worker) {
+      if (keepsWorkers || worker.binding != binding || !worker.isIdle || scheduler.isDrained) {
+        return false;
+      }
+      slots++;
+      spawned++;
+      scheduler.workers = slots;
+      _workers.add(worker);
+      _shards.add(const {});
+      drives.add(drive(_workers.length - 1));
+      return true;
+    }
+
+    // The slots whose worker went to another pool, which took the slot too.
+    final donatedSlots = <int>{};
+    var endedDrives = 0;
+
+    // The worker of [slot] in this pool without a binding got one while it
+    // ran a test of [file], or declared it. It finishes the file, which
+    // sees the binding from then on as in flutter test, then takes no other
+    // file. Returns whether it left the slot. The file gets a fresh worker
+    // of its own in the next run, or one with the default binding when it
+    // installed one while it declared.
+    Future<bool> leaveForBinding(int slot, _Worker worker, String file) async {
+      if (worker.bindingWhileDeclaring) {
+        _history.markDeclaresBinding(file);
+      } else {
+        _history.markOwnWorker(file);
+      }
+      scheduler.keepTogether(file);
+      if (scheduler.claimedBy(slot) == file) {
+        return false;
+      }
+      // Its tests that are left need a worker without a binding.
+      final isLast = spawned - endedDrives == 1 && !scheduler.isDrained;
+      if (keepsWorkers || isLast) {
+        await _retire(worker);
+        final replacement = _workers[slot] = await _spawn();
+        await replacement.ready;
+        return false;
+      }
+      scheduler.leave(slot);
+      slots--;
+      scheduler.workers = max(1, slots);
+      if (_freeSlots.donate(worker)) {
+        donatedSlots.add(slot);
+      }
+      return true;
+    }
+
+    _freeSlots
+      ..addListener(takeFreeSlot)
+      ..addTaker(takeWorker);
     drive = (int slot) async {
       try {
         await driveSlot(slot);
       } finally {
-        _freeSlots.release();
+        endedDrives++;
+        if (!donatedSlots.contains(slot)) {
+          _freeSlots.release();
+        }
       }
       // Out of work: another pool may start a worker in its slot, this one
-      // would only hold memory. Watch mode and the static state check keep
-      // their workers.
-      final keepsWorkers = _options.watch || _options.checkStaticState;
-      if (!keepsWorkers) {
-        final worker = _workers[slot];
-        if (worker.isIdle) {
-          if (_options.coveragePath != null) {
-            _finishedCoverage.add(await worker.coverage(_packageName()));
-          }
-          await worker.exit();
-        }
+      // would only hold memory.
+      if (!keepsWorkers && !donatedSlots.contains(slot) && _workers[slot].isIdle) {
+        await _retire(_workers[slot]);
       }
     };
     driveSlot = (int slot) async {
@@ -3397,6 +3599,13 @@ class _WorkerPool {
           }
           continue;
         }
+        final gotBinding = bindingFree && worker.binding != null && !hung && !worker.hasExited;
+        if (gotBinding && !_options.freshWorkerPerTest) {
+          if (await leaveForBinding(slot, worker, _split(names[batch.first]).$1)) {
+            return;
+          }
+          continue;
+        }
         if (hung || worker.hasExited || _options.freshWorkerPerTest) {
           // Hung or crashed: replace the worker. The test already failed.
           // An idle one exits, so its tearDownAll cleans up.
@@ -3418,7 +3627,9 @@ class _WorkerPool {
     for (var i = 0; i < drives.length; i++) {
       await drives[i];
     }
-    _freeSlots.removeListener(takeFreeSlot);
+    _freeSlots
+      ..removeListener(takeFreeSlot)
+      ..removeTaker(takeWorker);
     await Future.wait([
       for (final slot in [...ownWorkers.keys]) closeOwnWorker(slot),
     ]);
@@ -3713,6 +3924,18 @@ class _WorkerPool {
   /// Coverage of workers that already exited.
   final List<vm.SourceReport> _finishedCoverage = [];
 
+  /// Exits [worker] after its coverage was collected.
+  Future<void> _retire(_Worker worker) async {
+    if (!worker.isIdle) {
+      worker.kill();
+      return;
+    }
+    if (_options.coveragePath != null) {
+      _finishedCoverage.add(await worker.coverage(_packageName()));
+    }
+    await worker.exit();
+  }
+
   void _remember(List<String> names, Map<int, _Result> results) {
     // Without setUpAll, which runs once per file and worker, so the rest of
     // a file with an expensive setUpAll does not look worth sharing.
@@ -3920,6 +4143,15 @@ class _Worker {
 
   bool get isIdle => _pending.isEmpty && !_exited;
 
+  /// The type of the test binding the worker has, null without one or
+  /// outside Flutter. One that started without a binding gets one when a
+  /// file it declares or a test installs it.
+  String? binding;
+
+  /// Whether a file installed [binding] while the worker declared it, before
+  /// any of its tests ran.
+  bool bindingWhileDeclaring = false;
+
   bool get hasExited => _exited;
 
   String get log => _log.toString();
@@ -3970,6 +4202,7 @@ class _Worker {
           otherBinding: (map['otherBinding'] as List).cast<String>(),
           undeclarable: ((map['undeclarable'] as Map?) ?? const {}).cast<String, String>(),
           binding: map['binding'] as String?,
+          widgetFree: ((map['widgetFree'] as List?) ?? const []).cast<String>(),
         );
         final redeclared = _redeclared;
         if (redeclared != null) {
@@ -3977,6 +4210,7 @@ class _Worker {
           redeclared.complete(declared);
         } else if (!_ready.isCompleted) {
           _isReady = true;
+          binding = declared.binding;
           _ready.complete(declared);
           if (_profileDir != null) {
             _profiler = _connect().then((service) async => CpuProfiler.start(service, await _isolateId()));
@@ -3984,6 +4218,10 @@ class _Worker {
         }
       case 'RESULT':
         final map = payload as Map;
+        if (map.containsKey('binding')) {
+          binding = map['binding'] as String?;
+          bindingWhileDeclaring = map['bindingWhileDeclaring'] == true;
+        }
         if (_pending.isEmpty) {
           break;
         }
