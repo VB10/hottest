@@ -9,6 +9,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'gold_cache.dart';
+import 'sdk.dart';
 
 final _benchmarkDir = File.fromUri(Platform.script).parent;
 final _hottest = '${_benchmarkDir.parent.path}/bin/hottest';
@@ -24,7 +25,8 @@ final _hottestSummary = RegExp(r'(?:✗ (\d+) failed\s+)?✓ (\d+) passed(?:\s+�
 final _hottestWorkers = RegExp(r' on (\d+) workers?$', multiLine: true);
 
 late final Map<String, String> _env;
-late final String _flutterRoot;
+/// The SDK of fixtures that pin no Flutter version.
+late final String _defaultFlutterRoot;
 
 /// The parallelism both runners get, null for the default of each.
 late final int? _concurrency;
@@ -51,7 +53,7 @@ Future<void> _main(List<String> arguments) async {
   };
   // CI=true for both runners, like a CI server sets it.
   final ci = arguments.contains('--ci');
-  _flutterRoot = Directory(args['flutter-root'] ?? _fail('--flutter-root=<flutter sdk> is required')).absolute.path;
+  _defaultFlutterRoot = Directory(args['flutter-root'] ?? _fail('--flutter-root=<flutter sdk> is required')).absolute.path;
   _concurrency = switch (args['concurrency'] ?? '8') {
     'default' => null,
     final count => int.parse(count),
@@ -71,7 +73,6 @@ Future<void> _main(List<String> arguments) async {
   const ignoredEnvironment = {'CI', 'HOTTEST_PROFILE', 'HOTTEST_RELAUNCHED', 'FLUTTER_ROOT'};
   _env = {
     ...Platform.environment,
-    'PATH': '$_flutterRoot/bin:${Platform.environment['PATH']}',
     'XDG_CACHE_HOME': cacheHome.path,
     'FLUTTER_SUPPRESS_ANALYTICS': 'true',
     'NO_COLOR': '1',
@@ -83,7 +84,7 @@ Future<void> _main(List<String> arguments) async {
   final results = <String, dynamic>{
     'started_utc': DateTime.now().toUtc().toIso8601String(),
     'machine': await _machine(),
-    'flutter': await _capture(['$_flutterRoot/bin/flutter', '--version', '--machine']),
+    'flutter': await _capture(['$_defaultFlutterRoot/bin/flutter', '--version', '--machine']),
     'hottest_commit': await _capture(['git', '-C', _benchmarkDir.parent.path, 'rev-parse', 'HEAD']),
     'hottest_dirty': (await _capture(['git', '-C', _benchmarkDir.parent.path, 'status', '--porcelain'])).isNotEmpty,
     'fixtures_file': fixturesFile.uri.pathSegments.last,
@@ -101,7 +102,10 @@ Future<void> _main(List<String> arguments) async {
 
   for (final name in names) {
     final fixture = all[name] as Map<String, dynamic>? ?? _fail('unknown fixture $name');
-    final base = fixture['sdk'] == true ? _flutterRoot : '$fixturesDir/${fixture['checkout'] ?? name}';
+    // The version the project pins, the same for both runners.
+    final flutterRoot = await flutterRootOf(fixture, _defaultFlutterRoot);
+    _env['PATH'] = '$flutterRoot/bin:${Platform.environment['PATH']}';
+    final base = fixture['sdk'] == true ? flutterRoot : '$fixturesDir/${fixture['checkout'] ?? name}';
     final root = '$base/${fixture['path']}';
     // A pub workspace member, like the framework, finds its config in the workspace root.
     if (!File('$root/.dart_tool/package_config.json').existsSync() &&
@@ -110,7 +114,7 @@ Future<void> _main(List<String> arguments) async {
     }
     final isDart = fixture['dart'] == true;
     final officialBase = [
-      if (isDart) '$_flutterRoot/bin/dart' else '$_flutterRoot/bin/flutter',
+      if (isDart) '$flutterRoot/bin/dart' else '$flutterRoot/bin/flutter',
       'test',
       if (_concurrency != null) '--concurrency=$_concurrency',
       '--reporter=expanded',
@@ -121,7 +125,7 @@ Future<void> _main(List<String> arguments) async {
       _hottest,
       if (_concurrency != null) '--workers=$_concurrency',
       '--allow-network',
-      if (isDart) '--dart-binary=$_flutterRoot/bin/dart',
+      if (isDart) '--dart-binary=$flutterRoot/bin/dart',
     ];
     // Files left out on every machine, like goldens that Skia Gold only
     // accepts from Flutter's own CI. Both runners get the same list.
@@ -135,6 +139,8 @@ Future<void> _main(List<String> arguments) async {
     final original = edit?.readAsBytesSync();
     final out = <String, dynamic>{
       'root': root,
+      if (flutterRoot != _defaultFlutterRoot)
+        'flutter': await _capture(['$flutterRoot/bin/flutter', '--version', '--machine']),
       if (excluded.isNotEmpty) 'excluded': excluded.toList(),
       'commit': await _capture(['git', '-C', root, 'rev-parse', 'HEAD']),
     };
@@ -153,7 +159,7 @@ Future<void> _main(List<String> arguments) async {
       // Kept between benchmarks, the reference runs fill what is missing.
       _gold = await GoldCache.start(Directory('$fixturesDir/gold_cache'));
       _env[GoldPatch.portVariable] = '${_gold!.port}';
-      goldPatch = GoldPatch.apply(_flutterRoot);
+      goldPatch = GoldPatch.apply(flutterRoot);
     }
     // Stopped, the SDK and the edited file are restored too.
     final interrupted = [

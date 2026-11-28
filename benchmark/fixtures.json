@@ -5,7 +5,10 @@
     "edit": "lib/src/foundation/constants.dart",
     "watch": "test/widgets/text_test.dart",
     "gold_cache": true,
-    "exclude": ["test/cupertino/popup_surface_test.dart", "test/material/icons_test.dart"]
+    "exclude": [
+      "test/cupertino/popup_surface_test.dart",
+      "test/material/icons_test.dart"
+    ]
   },
   "fluent_ui": {
     "url": "https://github.com/bdlukaa/fluent_ui",
@@ -97,5 +100,66 @@
     "sha": "74a95c3725633311ca669e189ce70b971c89a8c2",
     "path": ".",
     "edit": "lib/fl_chart.dart"
+  },
+  "lotti": {
+    "url": "https://github.com/matthiasn/lotti",
+    "sha": "f2218ea93bae09d4c79080db3abd27542aedf8c9",
+    "path": ".",
+    "flutter": "3.47.9"
+  },
+  "kelivo": {
+    "url": "https://github.com/Chevey339/kelivo",
+    "sha": "136708fa538874abf8d6af1cac92a3a16537a309",
+    "path": ".",
+    "flutter": "3.47.6"
+  },
+  "prism": {
+    "url": "https://github.com/Hash-Studios/Prism",
+    "sha": "96431522ce652ad8583eec61d09cf87067fd71f3",
+    "path": ".",
+    "setup": [
+      "tool/write_firebase_options_stub.sh"
+    ]
+  },
+  "plezy": {
+    "url": "https://github.com/edde746/plezy",
+    "sha": "b3d4e66da12e340c8653c777f85aef5bb777ad97",
+    "path": ".",
+    "flutter": "3.47.1"
+  },
+  "wger": {
+    "url": "https://github.com/wger-project/flutter",
+    "sha": "6fc01581fbafce0d3333935ed817c64595863421",
+    "path": "."
+  },
+  "apidash": {
+    "url": "https://github.com/foss42/apidash",
+    "sha": "231839a1e186d00c10fb5880ea38dbbfc40c901b",
+    "path": "."
+  },
+  "twake": {
+    "url": "https://github.com/linagora/twake-on-matrix",
+    "sha": "c73b56279529c7d1d21f498f29b9806904288025",
+    "path": ".",
+    "flutter": "3.47.8",
+    "build_runner": true
+  },
+  "immich": {
+    "url": "https://github.com/immich-app/immich",
+    "sha": "78db80b2adcb038a58db3cde0ff27881116e5316",
+    "path": "mobile",
+    "flutter": "3.47.9"
+  },
+  "mhabit": {
+    "url": "https://github.com/FriesI23/mhabit",
+    "sha": "d54493c59eceae4aca8f9f585a41c2189c910aa9",
+    "path": ".",
+    "flutter": "3.47.9"
+  },
+  "zulip": {
+    "url": "https://github.com/zulip/zulip-flutter",
+    "sha": "c0bbf7621cd2ecd56e042f1af72e968fc5d5b39f",
+    "path": ".",
+    "flutter": "a29b620b741a1f1a5a0e371c87a59d06f4984865"
   }
 }
