@@ -150,7 +150,11 @@ Future<void> _resetSurfaceSize(TestWidgetsFlutterBinding binding) async {
 /// Before each test of [file]: resets when the worker comes back to a file
 /// that relies on the defaults. A first test of a file needs nothing, its
 /// setUpAll has reset already.
-Future<void> _enterFile(String file) async {
+///
+/// Null without a reset, not a Future: an async setUp before the file's own
+/// ones puts them one microtask later than in flutter test, and a test that
+/// races its own pending work against the tearDown can then lose the race.
+Future<void>? _enterFile(String file) {
   final isSwitch = _lastFile != file;
   final comesBack = isSwitch && _flutterStateLeftBy.containsKey(file);
   _lastFile = file;
@@ -163,9 +167,10 @@ Future<void> _enterFile(String file) async {
     // What a file set on purpose cannot be put back, so only a file that
     // left the defaults gets them again.
     if (_flutterStateLeftBy[file] == _pristineFlutterState) {
-      await _resetFlutterState();
+      return _resetFlutterState();
     }
   }
+  return null;
 }
 
 /// After each test of [file].
