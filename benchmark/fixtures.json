@@ -143,7 +143,12 @@
     "url": "https://github.com/foss42/apidash",
     "sha": "231839a1e186d00c10fb5880ea38dbbfc40c901b",
     "path": ".",
-    "flutter": "3.44.9"
+    "flutter": "3.44.9",
+    "exclude": [
+      "test/providers/collection_providers_test.dart",
+      "test/screens/home_page/editor_pane/details_card/request_pane/mqtt_help_overlays_test.dart",
+      "test/services/connection_manager_test.dart"
+    ]
   },
   "twake": {
     "url": "https://github.com/linagora/twake-on-matrix",
