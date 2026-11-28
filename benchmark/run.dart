@@ -109,7 +109,7 @@ Future<void> _main(List<String> arguments) async {
       _fail('$root is not prepared, run benchmark/prepare.dart first');
     }
     final isDart = fixture['dart'] == true;
-    final official = [
+    final officialBase = [
       if (isDart) '$_flutterRoot/bin/dart' else '$_flutterRoot/bin/flutter',
       'test',
       if (_concurrency != null) '--concurrency=$_concurrency',
@@ -117,18 +117,25 @@ Future<void> _main(List<String> arguments) async {
     ];
     // `flutter test` lets tests reach the network, like Flutter's golden
     // comparator, so hottest gets it too.
-    final hottest = [
+    final hottestBase = [
       _hottest,
       if (_concurrency != null) '--workers=$_concurrency',
       '--allow-network',
       if (isDart) '--dart-binary=$_flutterRoot/bin/dart',
     ];
+    // Files left out on every machine, like goldens that Skia Gold only
+    // accepts from Flutter's own CI. Both runners get the same list.
+    final excluded = {...?(fixture['exclude'] as List?)?.cast<String>()};
+    final files = excluded.isEmpty ? const <String>[] : _testFiles(root, excluded);
+    final official = [...officialBase, ...files];
+    final hottest = [...hottestBase, ...files];
     // A fixture without a file to edit has no edit and watch scenarios.
     final editPath = fixture['edit'] as String?;
     final edit = editPath == null ? null : File('$root/$editPath');
     final original = edit?.readAsBytesSync();
     final out = <String, dynamic>{
       'root': root,
+      if (excluded.isNotEmpty) 'excluded': excluded.toList(),
       'commit': await _capture(['git', '-C', root, 'rev-parse', 'HEAD']),
     };
     (results['fixtures'] as Map<String, dynamic>)[name] = out;
@@ -142,18 +149,21 @@ Future<void> _main(List<String> arguments) async {
     }
 
     GoldPatch? goldPatch;
-    StreamSubscription<ProcessSignal>? interrupted;
     if (fixture['gold_cache'] == true) {
       // Kept between benchmarks, the reference runs fill what is missing.
       _gold = await GoldCache.start(Directory('$fixturesDir/gold_cache'));
       _env[GoldPatch.portVariable] = '${_gold!.port}';
       goldPatch = GoldPatch.apply(_flutterRoot);
-      interrupted = ProcessSignal.sigint.watch().listen((_) {
-        goldPatch?.restore();
-        restoreSource();
-        exit(130);
-      });
     }
+    // Stopped, the SDK and the edited file are restored too.
+    final interrupted = [
+      for (final signal in [ProcessSignal.sigint, ProcessSignal.sigterm])
+        signal.watch().listen((_) {
+          goldPatch?.restore();
+          restoreSource();
+          exit(130);
+        }),
+    ];
 
     try {
       // Both get one discarded run first: SDK snapshots, OS file cache, the
@@ -211,7 +221,7 @@ Future<void> _main(List<String> arguments) async {
             if (watch == null || edit == null) {
               continue;
             }
-            out['watch'] = await _watch(name, root, official, hottest, watch, editSource, runs);
+            out['watch'] = await _watch(name, root, officialBase, hottestBase, watch, editSource, runs);
             save();
             continue;
           default:
@@ -233,7 +243,9 @@ Future<void> _main(List<String> arguments) async {
     } finally {
       restoreSource();
       goldPatch?.restore();
-      await interrupted?.cancel();
+      for (final subscription in interrupted) {
+        await subscription.cancel();
+      }
       final gold = _gold;
       if (gold != null) {
         out['gold_cache'] = {'hits': gold.hits, 'misses': gold.misses};
@@ -280,7 +292,10 @@ Future<Map<String, dynamic>> _compare(
   return {
     for (final MapEntry(:key, :value) in rows.entries)
       key: {
-        'command': (key == 'official' ? official : hottest).join(' '),
+        'command': [
+          for (final it in key == 'official' ? official : hottest)
+            if (!it.endsWith('_test.dart')) it,
+        ].join(' '),
         ..._stats(value.map((run) => run.seconds).toList()),
         'all_valid': value.every((run) => run.valid),
         'trials': [for (final run in value) run.toJson()],
@@ -555,6 +570,22 @@ Map<String, List<String>>? _outcomes(String root, String report) {
     }
   }
   return {for (final MapEntry(:key, :value) in outcomes.entries) key: value..sort()};
+}
+
+/// The test files below `test/` of [root], relative to it, without [excluded].
+List<String> _testFiles(String root, Set<String> excluded) {
+  final files = [
+    for (final entity in Directory('$root/test').listSync(recursive: true, followLinks: false))
+      if (entity is File && entity.path.endsWith('_test.dart')) entity.path.substring(root.length + 1),
+  ]..sort();
+  final unknown = excluded.difference(files.toSet());
+  if (unknown.isNotEmpty) {
+    _fail('excluded files do not exist: ${unknown.join(', ')}');
+  }
+  return [
+    for (final file in files)
+      if (!excluded.contains(file)) file,
+  ];
 }
 
 int _max1(int value) => value < 1 ? 1 : value;

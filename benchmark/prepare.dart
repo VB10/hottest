@@ -50,10 +50,24 @@ Future<void> main(List<String> arguments) async {
         '--delete-conflicting-outputs',
       ], workingDirectory: root);
     }
+    if (fixture['sdk'] != true && fixture['dart'] != true && _hasGoldens(root)) {
+      // Goldens differ between macOS, Linux and GPUs. Rendered again on this
+      // machine, both runners compare against the same images, which flutter
+      // test made.
+      await _run(['$flutterRoot/bin/flutter', 'test', '--update-goldens'], workingDirectory: root, mayFail: true);
+    }
   }
 }
 
-Future<void> _run(List<String> command, {String? workingDirectory}) async {
+bool _hasGoldens(String root) {
+  final test = Directory('$root/test');
+  return test.existsSync() &&
+      test
+          .listSync(recursive: true, followLinks: false)
+          .any((it) => it is File && it.path.endsWith('.dart') && it.readAsStringSync().contains('matchesGoldenFile'));
+}
+
+Future<void> _run(List<String> command, {String? workingDirectory, bool mayFail = false}) async {
   stdout.writeln('\$ ${command.join(' ')}');
   final process = await Process.start(
     command.first,
@@ -64,6 +78,8 @@ Future<void> _run(List<String> command, {String? workingDirectory}) async {
   final exitCode = await process.exitCode;
   if (exitCode != 0) {
     stderr.writeln('failed with exit code $exitCode');
-    exit(exitCode);
+    if (!mayFail) {
+      exit(exitCode);
+    }
   }
 }

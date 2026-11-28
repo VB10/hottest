@@ -4,7 +4,8 @@
     "path": "packages/flutter",
     "edit": "lib/src/foundation/constants.dart",
     "watch": "test/widgets/text_test.dart",
-    "gold_cache": true
+    "gold_cache": true,
+    "exclude": ["test/cupertino/popup_surface_test.dart", "test/material/icons_test.dart"]
   },
   "fluent_ui": {
     "url": "https://github.com/bdlukaa/fluent_ui",
