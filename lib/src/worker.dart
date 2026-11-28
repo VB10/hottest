@@ -15,6 +15,7 @@ import 'package:test_api/src/backend/metadata.dart';
 import 'package:test_api/src/backend/operating_system.dart';
 import 'package:test_api/src/backend/platform_selector.dart';
 import 'package:test_api/src/backend/runtime.dart';
+import 'package:test_api/src/backend/state.dart';
 import 'package:test_api/src/backend/suite.dart';
 import 'package:test_api/src/backend/suite_platform.dart';
 import 'package:test_api/src/backend/test.dart';
@@ -438,6 +439,10 @@ Future<void> _runWorker(
   final setUpAllDone = <Group>{};
   final tearDownAlls = <({Test test, List<Group> groups})>[];
 
+  // A test that skipped itself while it ran, with markTestSkipped, which
+  // flutter test reports as skipped, not passed.
+  var skippedWhileRunning = false;
+
   Future<List<String>> runLiveTest(Test test, List<Group> groups, StringBuffer output) async {
     final liveTest = test.load(suite, groups: groups);
     final errors = <String>[];
@@ -446,6 +451,7 @@ Future<void> _runWorker(
     await liveTest.run();
     await liveTest.close();
     if (liveTest.state.result.isPassing) {
+      skippedWhileRunning = liveTest.state.result == Result.skipped;
       return const [];
     }
     return errors.isEmpty ? ['failed without error (${liveTest.state.result})'] : errors;
@@ -576,6 +582,7 @@ Future<void> _runWorker(
         tearDownAlls.add((test: tearDownAll, groups: groups.sublist(0, i + 1)));
       }
     }
+    skippedWhileRunning = false;
     if (errors.isEmpty) {
       errors.addAll(await runLive(test, groups, output));
     }
@@ -591,6 +598,7 @@ Future<void> _runWorker(
       'setUpAllMs': setUpAllWatch.elapsedMilliseconds,
       if (_tearingDown.contains(_fileOf(groups))) 'tearsDown': true,
       'errors': errors,
+      if (errors.isEmpty && skippedWhileRunning) 'skipped': true,
       if (errors.isNotEmpty || _profiling) 'output': output.toString(),
       ...bindingChange(),
     });
