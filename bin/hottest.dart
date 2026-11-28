@@ -478,6 +478,7 @@ Future<int> _runOnce(_Options options) async {
   phase = Stopwatch()..start();
   final pool = _Pools(sdk, dill, options, testFiles);
   final names = await pool.start();
+  broken = {...broken, ...pool.undeclarable};
   phases['workers ready'] = phase.elapsedMilliseconds;
 
   phase = Stopwatch()..start();
@@ -534,7 +535,7 @@ Future<int> _runOnce(_Options options) async {
     phases['cache packages'] = phase.elapsedMilliseconds;
   }
   _report(names, results);
-  _reportBroken(broken);
+  _reportBroken(broken, undeclarable: pool.undeclarable.keys.toSet());
   _writeFileReports(options, await pool.locatedDeclarations, results, broken);
   final failed = results.values.where((r) => r.outcome == TestOutcome.failed).length + broken.length;
   final flaky = results.values.where((r) => r.outcome == TestOutcome.flaky).length;
@@ -543,7 +544,8 @@ Future<int> _runOnce(_Options options) async {
   final isInteractive = isInteractiveTerminal();
   stdout.writeln(
     summaryLine(
-      passed: results.length - failed - flaky - skipped,
+      // A broken file counts as one failed test, not as one of the results.
+      passed: results.length + broken.length - failed - flaky - skipped,
       failed: failed,
       skipped: skipped,
       flaky: flaky,
@@ -624,6 +626,7 @@ Future<({String? filter, bool restart})> _watchSession(
   phase = Stopwatch()..start();
   final pool = _Pools(sdk, dill, options, testFiles);
   var names = await pool.start();
+  _reportBroken(pool.undeclarable, undeclarable: pool.undeclarable.keys.toSet());
   stdout.writeln('${options.workers} workers ready in ${phase.elapsedMilliseconds}ms');
 
   var filter = initialFilter;
@@ -2167,11 +2170,12 @@ String _kernelCachePath(_Sdk sdk, _Options options) {
   return '$cache/hottest/kernel/$key.dill';
 }
 
-/// Prints why the [broken] test files don't compile.
-void _reportBroken(Map<String, String> broken) {
+/// Prints why the [broken] test files don't compile, or for those of
+/// [undeclarable], why their main threw.
+void _reportBroken(Map<String, String> broken, {Set<String> undeclarable = const {}}) {
   for (final MapEntry(key: file, value: output) in broken.entries) {
     stdout
-      ..writeln('\n✗ $file does not compile')
+      ..writeln(undeclarable.contains(file) ? '\n✗ $file failed to load: its main threw' : '\n✗ $file does not compile')
       ..writeln(output.trim());
   }
 }
@@ -2381,7 +2385,14 @@ typedef _Declaration = ({String name, String? url, int? line, int? column, int? 
 ///
 /// [binding] is the type of the test binding the worker has after declaring,
 /// null without one or outside Flutter.
-typedef _Declared = ({List<_Declaration> tests, List<String> otherBinding, String? binding});
+/// [undeclarable] are the files of [otherBinding] whose main threw, with the
+/// error, see worker.dart.
+typedef _Declared = ({
+  List<_Declaration> tests,
+  List<String> otherBinding,
+  Map<String, String> undeclarable,
+  String? binding,
+});
 
 class _Result {
   _Result(
@@ -2592,6 +2603,11 @@ class _Pools {
   final List<_WorkerPool> _pools = [];
   final _FreeSlots _freeSlots = _FreeSlots();
 
+  /// The test files, like `test/a_test.dart`, whose main threw also alone in
+  /// a fresh worker, with the error. Like `flutter test`, each counts as a
+  /// failed test.
+  final Map<String, String> undeclarable = {};
+
   /// The tests of all pools, in declaration order per pool.
   List<_Declaration> get declarations => [for (final pool in _pools) ...pool.declarations];
 
@@ -2689,6 +2705,11 @@ class _Pools {
     ]);
     final byBinding = <String, Set<String>>{};
     for (final MapEntry(key: file, value: declared) in alone.entries) {
+      final error = declared.undeclarable[file];
+      if (error != null) {
+        undeclarable['test/$file'] = error;
+        continue;
+      }
       if (declared.tests.isEmpty) {
         continue;
       }
@@ -3947,6 +3968,7 @@ class _Worker {
         final declared = (
           tests: declarations,
           otherBinding: (map['otherBinding'] as List).cast<String>(),
+          undeclarable: ((map['undeclarable'] as Map?) ?? const {}).cast<String, String>(),
           binding: map['binding'] as String?,
         );
         final redeclared = _redeclared;

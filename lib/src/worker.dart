@@ -83,6 +83,13 @@ Set<String>? _declaring = Platform.environment['HOTTEST_FILES']?.split('\n').whe
 /// installed. Their tests run in other workers.
 final Set<String> _otherBinding = {};
 
+/// The files whose main threw while this worker declared them, with the
+/// error. Like those of [_otherBinding], they are left out here: the host
+/// declares them alone in a fresh worker, where state another file left
+/// behind can't break them, and reports them as failed when they throw
+/// there too.
+final Map<String, String> _undeclarable = {};
+
 /// No test reaches the network, also one without the Flutter binding,
 /// whose mock answers every request with a 400. Unlike `dart test`, on
 /// purpose: a test that needs a server starts one on the loopback, which
@@ -231,9 +238,9 @@ Future<void> declareFile(
       () => declarer.declare(() => runZoned(declare, zoneValues: {#test.declarer: _RecordingDeclarer(declarer, path)})),
       _allowNetwork ? _Network() : _NoNetwork(),
     );
-  } on Object catch (error) {
+  } on Object catch (error, stack) {
     if (!'$error'.contains('Binding is already initialized')) {
-      rethrow;
+      _undeclarable[path] = '$error\n$stack';
     }
     _otherBinding.add(path);
     return;
@@ -353,6 +360,7 @@ Future<void> _runWorker(
       _declaring = {..._filePaths, ..._otherBinding, ...?_declaring};
     }
     _otherBinding.clear();
+    _undeclarable.clear();
     _fileGroups.clear();
     _filePaths.clear();
     rootOf.clear();
@@ -409,6 +417,7 @@ Future<void> _runWorker(
         if (_locate) _describe(t.test, t.name) else {'name': t.name, 'timeoutMs': _timeoutMs(t.test)},
     ],
     'otherBinding': _otherBinding.toList(),
+    'undeclarable': _undeclarable,
     'binding': bindingType?.call(),
   });
 
@@ -424,6 +433,7 @@ Future<void> _runWorker(
       send('READY', {
         'tests': [for (final t in tests) _describe(t.test, t.name)],
         'otherBinding': _otherBinding.toList(),
+        'undeclarable': _undeclarable,
       });
       continue;
     }
@@ -434,6 +444,7 @@ Future<void> _runWorker(
       send('READY', {
         'tests': [for (final t in tests) _describe(t.test, t.name)],
         'otherBinding': _otherBinding.toList(),
+        'undeclarable': _undeclarable,
       });
       continue;
     }
@@ -454,7 +465,11 @@ Future<void> _runWorker(
       }
       final ofFile = testsOfFile[file];
       if (ofFile == null || position >= ofFile.length) {
-        final reason = _otherBinding.contains(file) ? 'it needs another test binding' : 'it declared fewer tests';
+        final reason = switch (_undeclarable[file]) {
+          final String error => 'its main threw: $error',
+          null when _otherBinding.contains(file) => 'it needs another test binding',
+          null => 'it declared fewer tests',
+        };
         send('RESULT', {
           'index': index,
           'ms': 0,
