@@ -66,6 +66,9 @@ jobs:
           echo "FLUTTER_ROOT_DIR=$FLUTTER_ROOT_DIR" >> "$GITHUB_ENV"
           git clone --filter=blob:none --branch "${{ inputs.flutter }}" https://github.com/flutter/flutter.git "$FLUTTER_ROOT_DIR"
           "$FLUTTER_ROOT_DIR/bin/flutter" --version
+          # sky_engine too, which dart pub get of a Dart package needs and
+          # does not download.
+          "$FLUTTER_ROOT_DIR/bin/flutter" precache
           echo "$FLUTTER_ROOT_DIR/bin" >> "$GITHUB_PATH"
       - name: Prepare ${{ matrix.fixture }}
         run: dart benchmark/prepare.dart --flutter-root="$FLUTTER_ROOT_DIR" --fixtures-file=${{ inputs.fixtures_file }} --fixtures=${{ matrix.fixture }}
