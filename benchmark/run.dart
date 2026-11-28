@@ -2,8 +2,8 @@
 // fixtures.json. See benchmark/README.md for the rules this script follows.
 //
 //   dart benchmark/run.dart --flutter-root=<sdk> [--fixtures=a,b] \
-//     [--scenarios=warm,edit,cold,watch] [--runs=5] [--concurrency=8] \
-//     [--fixtures-file=top_packages.json]
+//     [--scenarios=warm,edit,cold,watch,cached] [--runs=5] \
+//     [--concurrency=8|default] [--ci] [--fixtures-file=top_packages.json]
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -21,10 +21,13 @@ final _officialSummary = RegExp(
 );
 // hottest ends with `✗ 1 failed  ✓ 444 passed  ○ 2 skipped  ⚠ 3 flaky  in 2.1s on 8 workers`
 final _hottestSummary = RegExp(r'(?:✗ (\d+) failed\s+)?✓ (\d+) passed(?:\s+○ (\d+) skipped)?(?:\s+⚠ (\d+) flaky)?');
+final _hottestWorkers = RegExp(r' on (\d+) workers?$', multiLine: true);
 
 late final Map<String, String> _env;
 late final String _flutterRoot;
-late final int _concurrency;
+
+/// The parallelism both runners get, null for the default of each.
+late final int? _concurrency;
 late final Directory _logDir;
 var _logIndex = 0;
 
@@ -32,13 +35,27 @@ var _logIndex = 0;
 GoldCache? _gold;
 
 Future<void> main(List<String> arguments) async {
+  try {
+    await _main(arguments);
+  } on _Failure catch (failure) {
+    stderr.writeln(failure.message);
+    exit(64);
+  }
+}
+
+Future<void> _main(List<String> arguments) async {
   final args = {
     for (final argument in arguments)
       if (argument.startsWith('--') && argument.contains('='))
         argument.substring(2, argument.indexOf('=')): argument.substring(argument.indexOf('=') + 1),
   };
+  // CI=true for both runners, like a CI server sets it.
+  final ci = arguments.contains('--ci');
   _flutterRoot = Directory(args['flutter-root'] ?? _fail('--flutter-root=<flutter sdk> is required')).absolute.path;
-  _concurrency = int.parse(args['concurrency'] ?? '8');
+  _concurrency = switch (args['concurrency'] ?? '8') {
+    'default' => null,
+    final count => int.parse(count),
+  };
   final runs = int.parse(args['runs'] ?? '5');
   final fixturesDir = Directory(args['fixtures-dir'] ?? '${_benchmarkDir.path}/.fixtures').absolute.path;
   final fixturesFile = fixturesFileOf(args['fixtures-file']);
@@ -59,6 +76,9 @@ Future<void> main(List<String> arguments) async {
     'FLUTTER_SUPPRESS_ANALYTICS': 'true',
     'NO_COLOR': '1',
   }..removeWhere((key, _) => ignoredEnvironment.contains(key));
+  if (ci) {
+    _env['CI'] = 'true';
+  }
 
   final results = <String, dynamic>{
     'started_utc': DateTime.now().toUtc().toIso8601String(),
@@ -67,7 +87,12 @@ Future<void> main(List<String> arguments) async {
     'hottest_commit': await _capture(['git', '-C', _benchmarkDir.parent.path, 'rev-parse', 'HEAD']),
     'hottest_dirty': (await _capture(['git', '-C', _benchmarkDir.parent.path, 'status', '--porcelain'])).isNotEmpty,
     'fixtures_file': fixturesFile.uri.pathSegments.last,
-    'concurrency': _concurrency,
+    'concurrency': _concurrency ?? 'default',
+    // What each runner picks without a flag: test_core takes half the
+    // logical CPUs, hottest 3 per 4 of those it may use. Every hottest trial
+    // records the workers it ran on.
+    if (_concurrency == null) 'default_official_concurrency': _max1(Platform.numberOfProcessors ~/ 2),
+    'ci': ci,
     'runs': runs,
     'fixtures': <String, dynamic>{},
   };
@@ -87,14 +112,14 @@ Future<void> main(List<String> arguments) async {
     final official = [
       if (isDart) '$_flutterRoot/bin/dart' else '$_flutterRoot/bin/flutter',
       'test',
-      '--concurrency=$_concurrency',
+      if (_concurrency != null) '--concurrency=$_concurrency',
       '--reporter=expanded',
     ];
     // `flutter test` lets tests reach the network, like Flutter's golden
     // comparator, so hottest gets it too.
     final hottest = [
       _hottest,
-      '--workers=$_concurrency',
+      if (_concurrency != null) '--workers=$_concurrency',
       '--allow-network',
       if (isDart) '--dart-binary=$_flutterRoot/bin/dart',
     ];
@@ -133,10 +158,20 @@ Future<void> main(List<String> arguments) async {
     try {
       // Both get one discarded run first: SDK snapshots, OS file cache, the
       // answers of Skia Gold, and the counts every later run must match.
-      final reference = await _run(name, 'reference', official, root);
-      await _run(name, 'reference', hottest, root);
+      // Their reports tell whether both ran the same tests with the same
+      // outcome, not only as many.
+      final officialReport = '${_logDir.path}/$name-reference-official.json';
+      final hottestReport = '${_logDir.path}/$name-reference-hottest.json';
+      final reference = await _run(name, 'reference', [...official, '--file-reporter=json:$officialReport'], root);
+      await _run(name, 'reference', [...hottest, '--file-reporter=json:$hottestReport'], root);
       out['expected'] = reference.counts;
-      stdout.writeln('$name: ${reference.counts}');
+      final differences = _differences(root, officialReport, hottestReport);
+      out['same_tests'] = differences.isEmpty;
+      if (differences.isNotEmpty) {
+        out['test_differences'] = differences.length;
+        out['test_differences_sample'] = differences.take(20).toList();
+      }
+      stdout.writeln('$name: ${reference.counts}${differences.isEmpty ? '' : ', ${differences.length} tests differ'}');
 
       for (final scenario in scenarios) {
         Future<void> Function()? prepare;
@@ -155,6 +190,8 @@ Future<void> main(List<String> arguments) async {
               for (final path in [
                 '$root/build',
                 '$root/.dart_tool/flutter_build',
+                // dart test's incremental kernel.
+                '$root/.dart_tool/test',
                 '${cacheHome.path}/hottest/kernel',
                 '${cacheHome.path}/hottest/packages',
               ]) {
@@ -164,6 +201,11 @@ Future<void> main(List<String> arguments) async {
                 }
               }
             };
+          case 'cached':
+            // A CI job that restored the caches of both runners into a fresh
+            // clone: every cache is kept, every other file is new.
+            final checkout = fixture['sdk'] == true ? root : base;
+            prepare = () async => _touchCheckout(checkout);
           case 'watch':
             final watch = fixture['watch'] as String?;
             if (watch == null || edit == null) {
@@ -175,7 +217,17 @@ Future<void> main(List<String> arguments) async {
           default:
             _fail('unknown scenario $scenario');
         }
-        out[scenario] = await _compare(name, scenario, root, official, hottest, runs, prepare, reference.counts);
+        out[scenario] = await _compare(
+          name,
+          scenario,
+          root,
+          official,
+          hottest,
+          runs,
+          prepare,
+          reference.counts,
+          sameTests: differences.isEmpty,
+        );
         save();
       }
     } finally {
@@ -207,8 +259,9 @@ Future<Map<String, dynamic>> _compare(
   List<String> hottest,
   int runs,
   Future<void> Function()? prepare,
-  Map<String, int>? expected,
-) async {
+  Map<String, int>? expected, {
+  required bool sameTests,
+}) async {
   final rows = {'official': <_Run>[], 'hottest': <_Run>[]};
   for (var round = 0; round < runs; round++) {
     final order = round.isEven ? ['official', 'hottest'] : ['hottest', 'official'];
@@ -217,7 +270,7 @@ Future<Map<String, dynamic>> _compare(
       final run = await _run(name, scenario, runner == 'official' ? official : hottest, root);
       // A suite that fails on this machine is still a fair comparison when
       // both runners fail the same tests.
-      run.valid = (run.exitCode == 0) == (expected?['failed'] == 0) && _sameCounts(run.counts, expected);
+      run.valid = sameTests && (run.exitCode == 0) == (expected?['failed'] == 0) && _sameCounts(run.counts, expected);
       // A run that waited on Skia Gold measured its rate limit, see gold_cache.dart.
       if ((run.goldMisses ?? 0) > 0) {
         run.valid = false;
@@ -368,6 +421,9 @@ Map<String, int>? _counts(String runner, String output) {
     'passed': int.parse(match.group(2)!) + int.parse(match.group(4) ?? '0'),
     'skipped': int.parse(match.group(3) ?? '0'),
     'failed': int.parse(match.group(1) ?? '0'),
+    // Recorded, not compared: a flaky test cost hottest a second run.
+    'flaky': int.parse(match.group(4) ?? '0'),
+    if (_hottestWorkers.allMatches(output).lastOrNull case final workers?) 'workers': int.parse(workers.group(1)!),
   };
 }
 
@@ -395,6 +451,97 @@ Future<void> _waitIdle() async {
   _fail('test processes are still running after 10 minutes');
 }
 
+/// Gives every file of [checkout] a new modification time, as a fresh clone
+/// and `pub get` would, except the caches in `build/` and `.dart_tool/`.
+void _touchCheckout(String checkout) {
+  final now = DateTime.now();
+  void visit(Directory dir) {
+    for (final entity in dir.listSync(followLinks: false)) {
+      final name = entity.uri.pathSegments.lastWhere((it) => it.isNotEmpty);
+      if (entity is Directory) {
+        if (!const {'.git', 'build', '.dart_tool'}.contains(name)) {
+          visit(entity);
+        }
+      } else if (entity is File) {
+        entity.setLastModifiedSync(now);
+      }
+    }
+  }
+
+  visit(Directory(checkout));
+  for (final config in Directory(checkout).listSync(recursive: true, followLinks: false)) {
+    if (config is File && config.path.endsWith('/.dart_tool/package_config.json')) {
+      config.setLastModifiedSync(now);
+    }
+  }
+}
+
+/// The tests whose outcome differs between two `--file-reporter=json`
+/// reports, as `file: name official=… hottest=…`.
+List<String> _differences(String root, String officialReport, String hottestReport) {
+  final official = _outcomes(root, officialReport);
+  final hottest = _outcomes(root, hottestReport);
+  if (official == null || hottest == null) {
+    return ['no report: ${official == null ? officialReport : hottestReport}'];
+  }
+  return [
+    for (final key in {...official.keys, ...hottest.keys}.toList()..sort())
+      if ((official[key]?.join(',') ?? '') != (hottest[key]?.join(',') ?? ''))
+        '$key official=${official[key]?.join(',')} hottest=${hottest[key]?.join(',')}',
+  ];
+}
+
+/// `file: test name` to the sorted outcomes of the tests of that name.
+Map<String, List<String>>? _outcomes(String root, String report) {
+  final file = File(report);
+  if (!file.existsSync()) {
+    return null;
+  }
+  // A fixture at the root of its checkout has the path `.`.
+  final prefix = Uri.file('$root/').normalizePath().toFilePath();
+  final suites = <int, String>{};
+  final tests = <int, String>{};
+  final outcomes = <String, List<String>>{};
+  for (final line in file.readAsLinesSync()) {
+    final Object? event;
+    try {
+      event = jsonDecode(line);
+    } on FormatException {
+      continue;
+    }
+    if (event is! Map<String, dynamic>) {
+      continue;
+    }
+    switch (event['type']) {
+      case 'suite':
+        final suite = event['suite'] as Map<String, dynamic>;
+        var path = suite['path'] as String? ?? '';
+        if (path.startsWith(prefix)) {
+          path = path.substring(prefix.length);
+        }
+        suites[suite['id'] as int] = path.startsWith('test/') ? path.substring(5) : path;
+      case 'testStart':
+        final test = event['test'] as Map<String, dynamic>;
+        final name = test['name'] as String;
+        // The loading pseudo tests of a runner, and seeds that change every run.
+        if (name.startsWith('loading ') || name == '(suite)' || name == '(setUpAll)' || name == '(tearDownAll)') {
+          continue;
+        }
+        final normalized = name.replaceAll(RegExp(r'\[Random Seed: -?\d+\] ?|seed:[0-9a-f]+'), '');
+        tests[test['id'] as int] = '${suites[test['suiteID']]}: $normalized';
+      case 'testDone' when event['hidden'] != true:
+        final key = tests[event['testID']];
+        if (key != null) {
+          final outcome = event['skipped'] == true ? 'skipped' : (event['result'] == 'success' ? 'passed' : 'failed');
+          (outcomes[key] ??= []).add(outcome);
+        }
+    }
+  }
+  return {for (final MapEntry(:key, :value) in outcomes.entries) key: value..sort()};
+}
+
+int _max1(int value) => value < 1 ? 1 : value;
+
 Map<String, dynamic> _stats(List<double> values) {
   final sorted = [...values]..sort();
   final middle = sorted.length ~/ 2;
@@ -410,7 +557,7 @@ void _printTable(Map<String, dynamic> results) {
   stdout.writeln('|---|---|---:|---:|---:|---|');
   for (final MapEntry(key: name, value: fixture as Map<String, dynamic>)
       in (results['fixtures'] as Map<String, dynamic>).entries) {
-    for (final scenario in ['warm', 'edit', 'cold', 'watch']) {
+    for (final scenario in ['warm', 'edit', 'cold', 'cached', 'watch']) {
       final row = fixture[scenario] as Map<String, dynamic>?;
       if (row == null) {
         continue;
@@ -436,6 +583,27 @@ File fixturesFileOf(String? argument) {
 }
 
 Future<Map<String, dynamic>> _machine() async {
+  if (Platform.isLinux) {
+    String first(String path, String prefix) {
+      try {
+        return File(path).readAsLinesSync().firstWhere((it) => it.startsWith(prefix)).split(':').last.trim();
+      } on Object {
+        return '';
+      }
+    }
+
+    return {
+      'os': Platform.operatingSystemVersion,
+      'cpu': first('/proc/cpuinfo', 'model name'),
+      'logical_cpus': Platform.numberOfProcessors,
+      // The CPUs this process may use, which a container can limit.
+      'usable_cpus': await _capture(['nproc']),
+      'memory': first('/proc/meminfo', 'MemTotal'),
+      'load_average': File('/proc/loadavg').readAsStringSync().trim(),
+      // GitHub Actions and Blacksmith runners name their machine type here.
+      'runner': [Platform.environment['RUNNER_NAME'], Platform.environment['BENCHMARK_RUNNER']].nonNulls.join(' '),
+    };
+  }
   return {
     'os': Platform.operatingSystemVersion,
     'cpu': await _capture(['sysctl', '-n', 'machdep.cpu.brand_string']),
@@ -454,9 +622,13 @@ Future<String> _capture(List<String> command) async {
   }
 }
 
-Never _fail(String message) {
-  stderr.writeln(message);
-  exit(64);
+/// Thrown, so the `finally` of a fixture restores the SDK and the edited file.
+Never _fail(String message) => throw _Failure(message);
+
+class _Failure implements Exception {
+  _Failure(this.message);
+
+  final String message;
 }
 
 class _Run {

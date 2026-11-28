@@ -1,0 +1,84 @@
+name: Benchmark
+
+# Runs benchmark/run.dart on CI machines, one job per fixture and runner.
+# See benchmark/README.md, "On a CI server".
+on:
+  workflow_dispatch:
+    inputs:
+      runners:
+        description: Runner labels, a JSON list
+        default: '["ubuntu-latest", "blacksmith-4vcpu-ubuntu-2404", "blacksmith-16vcpu-ubuntu-2404"]'
+      concurrency:
+        description: 'A JSON list of: "default" for the default of each runner, "cpus" for one per CPU for both, or a number for both'
+        default: '["default"]'
+      fixtures_file:
+        description: fixtures.json or top_packages.json
+        default: fixtures.json
+      fixtures:
+        description: Fixtures, comma separated, empty for all of the file
+        default: ''
+      scenarios:
+        default: cold,cached
+      runs:
+        default: '3'
+      flutter:
+        description: Flutter version, a tag of flutter/flutter
+        default: '3.50.1'
+
+jobs:
+  fixtures:
+    runs-on: ubuntu-latest
+    outputs:
+      names: ${{ steps.names.outputs.names }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: names
+        env:
+          FIXTURES: ${{ inputs.fixtures }}
+          FILE: ${{ inputs.fixtures_file }}
+        run: |
+          if [ -n "$FIXTURES" ]; then
+            names=$(jq -cn --arg f "$FIXTURES" '$f | split(",")')
+          else
+            names=$(jq -c 'keys_unsorted' "benchmark/$FILE")
+          fi
+          echo "names=$names" >> "$GITHUB_OUTPUT"
+
+  benchmark:
+    needs: fixtures
+    name: ${{ matrix.fixture }} on ${{ matrix.runner }}, concurrency ${{ matrix.concurrency }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.runners) }}
+        fixture: ${{ fromJSON(needs.fixtures.outputs.names) }}
+        concurrency: ${{ fromJSON(inputs.concurrency) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 350
+    env:
+      FLUTTER_ROOT_DIR: ${{ runner.temp }}/flutter
+      BENCHMARK_RUNNER: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Flutter ${{ inputs.flutter }}
+        run: |
+          # A git checkout, which run.dart patches for Skia Gold and restores.
+          git clone --filter=blob:none --branch "${{ inputs.flutter }}" https://github.com/flutter/flutter.git "$FLUTTER_ROOT_DIR"
+          "$FLUTTER_ROOT_DIR/bin/flutter" --version
+          echo "$FLUTTER_ROOT_DIR/bin" >> "$GITHUB_PATH"
+      - name: Prepare ${{ matrix.fixture }}
+        run: dart benchmark/prepare.dart --flutter-root="$FLUTTER_ROOT_DIR" --fixtures-file=${{ inputs.fixtures_file }} --fixtures=${{ matrix.fixture }}
+      - name: Benchmark
+        run: |
+          concurrency=${{ matrix.concurrency }}
+          if [ "$concurrency" = cpus ]; then concurrency=$(nproc); fi
+          dart benchmark/run.dart --flutter-root="$FLUTTER_ROOT_DIR" --ci \
+            --fixtures-file=${{ inputs.fixtures_file }} --fixtures=${{ matrix.fixture }} \
+            --scenarios=${{ inputs.scenarios }} --runs=${{ inputs.runs }} --concurrency=$concurrency
+      - if: always()
+        run: rm -rf benchmark/results/*/xdg_cache
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: results-${{ matrix.fixture }}-${{ matrix.runner }}-${{ matrix.concurrency }}
+          path: benchmark/results/
