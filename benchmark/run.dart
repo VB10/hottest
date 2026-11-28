@@ -2,7 +2,7 @@
 // fixtures.json. See benchmark/README.md for the rules this script follows.
 //
 //   dart benchmark/run.dart --flutter-root=<sdk> [--fixtures=a,b] \
-//     [--scenarios=warm,edit,cold,watch,cached] [--runs=5] \
+//     [--scenarios=warm,edit,cold,watch,cached|none] [--runs=5] \
 //     [--concurrency=8|default] [--ci] [--fixtures-file=top_packages.json]
 import 'dart:async';
 import 'dart:convert';
@@ -63,7 +63,12 @@ Future<void> _main(List<String> arguments) async {
   final fixturesFile = fixturesFileOf(args['fixtures-file']);
   final all = jsonDecode(fixturesFile.readAsStringSync()) as Map<String, dynamic>;
   final names = args['fixtures']?.split(',') ?? all.keys.toList();
-  final scenarios = args['scenarios']?.split(',') ?? ['warm', 'edit', 'cold', 'watch'];
+  // `none` only runs the reference runs, which check that both run the same
+  // tests with the same outcome.
+  final scenarios = [
+    for (final scenario in args['scenarios']?.split(',') ?? ['warm', 'edit', 'cold', 'watch'])
+      if (scenario != 'none') scenario,
+  ];
 
   final stamp = DateTime.now().toUtc().toIso8601String().replaceAll(':', '').split('.').first;
   final outDir = Directory('${_benchmarkDir.path}/results/$stamp')..createSync(recursive: true);

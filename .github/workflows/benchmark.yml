@@ -18,6 +18,7 @@ on:
         description: Fixtures, comma separated, empty for all of the file
         default: ''
       scenarios:
+        description: Comma separated, none for only the reference runs
         default: cold,cached
       runs:
         default: '3'
@@ -70,6 +71,11 @@ jobs:
           # does not download.
           "$FLUTTER_ROOT_DIR/bin/flutter" precache
           echo "$FLUTTER_ROOT_DIR/bin" >> "$GITHUB_PATH"
+      - name: puro2
+        # Installs the Flutter version a fixture pins, see benchmark/sdk.dart.
+        run: |
+          curl -fsSL https://puro2.phntm.xyz/install.sh | bash
+          echo "$HOME/.puro/bin" >> "$GITHUB_PATH"
       - name: Prepare ${{ matrix.fixture }}
         run: dart benchmark/prepare.dart --flutter-root="$FLUTTER_ROOT_DIR" --fixtures-file=${{ inputs.fixtures_file }} --fixtures=${{ matrix.fixture }}
       - name: Benchmark

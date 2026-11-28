@@ -5,10 +5,14 @@ Every number hottest publishes comes from these scripts, and anyone can run them
 ```bash
 dart benchmark/prepare.dart --flutter-root=<flutter sdk>
 dart benchmark/run.dart --flutter-root=<flutter sdk> [--fixtures=go_router,bloc] \
-  [--scenarios=warm,edit,cold,watch,cached] [--runs=5] [--concurrency=8|default] [--ci]
+  [--scenarios=warm,edit,cold,watch,cached|none] [--runs=5] [--concurrency=8|default] [--ci]
 ```
 
-`prepare.dart` clones each fixture of [fixtures.json](fixtures.json) at its pinned commit into `benchmark/.fixtures` and runs `pub get` with that SDK.
+`prepare.dart` clones each fixture of [fixtures.json](fixtures.json) at its pinned commit into `benchmark/.fixtures` and runs `pub get` with the fixture's SDK.
+A fixture with `"flutter": "<tag or commit>"` runs on the Flutter version its project pins, in its `.fvmrc`, a `.flutter` submodule, `pubspec.yaml` or the CI workflow that runs its tests; [puro2](https://puro2.phntm.xyz) installs it once into `~/.puro/envs`.
+The others run on `--flutter-root`.
+`"submodules": true` checks out the submodules, `"setup"` lists the shell commands the project's CI runs before its tests, like a stub for a gitignored file, and `"build_runner": true` generates the files that are not checked in.
+`--scenarios=none` only runs the reference runs, to check that both runners run the same tests green on a machine before timing them.
 The `flutter` fixture is the framework's own suite, `packages/flutter/test` of the SDK, at the SDK's commit.
 `run.dart` writes `benchmark/results/<time>/results.json` with every sample, the machine, the SDK version and the hottest commit, and the full output of every run to `logs/`.
 
@@ -49,7 +53,7 @@ Without them those tests fail, and the package has no valid sample on that machi
 
 ## Rules
 
-- **Same SDK.** Both runners use the Flutter SDK given with `--flutter-root`, also for `pub get`.
+- **Same SDK.** Both runners use the fixture's Flutter SDK, also for `pub get`: the version the project pins, or the one given with `--flutter-root`.
 - **Same parallelism, or each its default.** See [Three numbers](#three-numbers), `--concurrency=8` when not given.
 - **Same tests, same result.** A first run of each runner is discarded.
   Both write a JSON report of it, and the outcome of every test must be the same in both, by file and name.
