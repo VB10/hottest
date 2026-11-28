@@ -34,7 +34,8 @@ const String protocolPrefix = '\u0001HOTTEST ';
 ///
 /// - stdin: `RUN <index>`, `REDECLARE` (after a hot reload) or `EXIT`
 /// - stdout: `READY <json>` with name and declaration of each test and the
-///   files that need another binding, `RESULT <json>`
+///   files that need another binding, `RESULT <json>`, with the test
+///   binding when a test or the declaration before it installed one
 ///
 /// Output a test prints is captured and only reported when the test fails.
 Future<void> runWorker(
@@ -142,6 +143,11 @@ final bool _allowNetwork = Platform.environment['HOTTEST_ALLOW_NETWORK'] == 'tru
 
 /// Real HTTP clients, as without an override.
 class _Network extends HttpOverrides {}
+
+/// The files that declared a test through `testWidgets`, which installs the
+/// test binding. The others may run without any binding, as in `flutter
+/// test`, see `HOTTEST_DEFAULT_BINDING`.
+final Set<String> _widgetFiles = {};
 
 /// Whether this worker declares the test file at [path].
 bool ownsFile(String path) => _declaring?.contains(path) ?? true;
@@ -289,6 +295,18 @@ class _RecordingDeclarer implements Declarer {
     };
   }
 
+  /// Records [_file] in [_widgetFiles] when `testWidgets` declares this
+  /// test. In a worker with the default binding a file can't tell by the
+  /// binding whether it installs one, its declaring stack can.
+  void _recordWidgetTest() {
+    if (bindingType == null || _widgetFiles.contains(_file)) {
+      return;
+    }
+    if (StackTrace.current.toString().contains('package:flutter_test/src/widget_tester.dart')) {
+      _widgetFiles.add(_file);
+    }
+  }
+
   @override
   dynamic noSuchMethod(Invocation invocation) {
     final arguments = [...invocation.positionalArguments];
@@ -296,6 +314,7 @@ class _RecordingDeclarer implements Declarer {
     switch (invocation.memberName) {
       case #test:
         member = _declarer.test;
+        _recordWidgetTest();
       case #group:
         member = _declarer.group;
         // The group declares into a declarer of its own.
@@ -426,6 +445,10 @@ Future<void> _runWorker(
     return runZoned(() => runLiveTest(test, groups, output), zoneValues: {#test.runner.test_channel: hybridChannel});
   }
 
+  // What the coordinator knows about this worker's binding. A RESULT tells
+  // when it changed, as a test of a worker without one can install one.
+  var reportedBinding = bindingType?.call();
+
   void send(String type, Object payload) {
     stdout.writeln('$protocolPrefix$type ${jsonEncode(payload)}');
   }
@@ -437,7 +460,8 @@ Future<void> _runWorker(
     ],
     'otherBinding': _otherBinding.toList(),
     'undeclarable': _undeclarable,
-    'binding': bindingType?.call(),
+    'binding': reportedBinding,
+    if (bindingType != null) 'widgetFree': _widgetFree(),
   });
 
   await for (final line in stdin.transform(utf8.decoder).transform(const LineSplitter())) {
@@ -470,6 +494,20 @@ Future<void> _runWorker(
     if (!line.startsWith('RUN ')) {
       continue;
     }
+    var bindingWhileDeclaring = false;
+
+    // The binding when the file or this test installed one since the last
+    // report, so a worker that started without one stops taking files that
+    // need none.
+    Map<String, Object?> bindingChange() {
+      final binding = bindingType?.call();
+      if (binding == reportedBinding) {
+        return const {};
+      }
+      reportedBinding = binding;
+      return {'binding': binding, if (bindingWhileDeclaring) 'bindingWhileDeclaring': true};
+    }
+
     // `RUN <index>`, or `RUN <index> <position> <file>`: the test at that
     // position of the file, which the worker declares first if it has not.
     final parts = line.substring(4).split(' ');
@@ -481,6 +519,7 @@ Future<void> _runWorker(
       final isNewFile = !_filePaths.contains(file) && !_otherBinding.contains(file);
       if (isNewFile) {
         suite = await declareAlso({file});
+        bindingWhileDeclaring = bindingType?.call() != reportedBinding;
       }
       final ofFile = testsOfFile[file];
       if (ofFile == null || position >= ofFile.length) {
@@ -493,6 +532,7 @@ Future<void> _runWorker(
           'index': index,
           'ms': 0,
           'errors': ['$file could not be declared in worker $pid: $reason'],
+          ...bindingChange(),
         });
         continue;
       }
@@ -500,7 +540,7 @@ Future<void> _runWorker(
     }
     final (:test, :groups, name: _) = tests[local];
     if (test.metadata.skip) {
-      send('RESULT', {'index': index, 'ms': 0, 'errors': const <String>[], 'skipped': true});
+      send('RESULT', {'index': index, 'ms': 0, 'errors': const <String>[], 'skipped': true, ...bindingChange()});
       continue;
     }
     final output = StringBuffer();
@@ -540,6 +580,7 @@ Future<void> _runWorker(
       if (_tearingDown.contains(_fileOf(groups))) 'tearsDown': true,
       'errors': errors,
       if (errors.isNotEmpty || _profiling) 'output': output.toString(),
+      ...bindingChange(),
     });
   }
 
@@ -549,6 +590,12 @@ Future<void> _runWorker(
   send('BYE', const {});
   exit(0);
 }
+
+/// The declared files without a `testWidgets`, see [_widgetFiles].
+List<String> _widgetFree() => [
+  for (final file in _filePaths)
+    if (!_widgetFiles.contains(file)) file,
+];
 
 /// The [name] of [test] and where its file declares it.
 ///

@@ -51,7 +51,10 @@ int usableProcessors({required int online, String? status, String? cpuMax}) {
 /// A pool that ends its tests early hands its workers to the others.
 List<int> shareWorkers(int workers, List<int> weights) {
   final total = weights.fold(0, (sum, it) => sum + it);
-  final exact = [for (final weight in weights) total == 0 ? workers / weights.length : workers * weight / total];
+  final exact = [
+    for (final weight in weights)
+      if (total == 0) workers / weights.length else workers * weight / total,
+  ];
   final counts = [for (final share in exact) max(1, share.floor())];
   // The rest to the largest remainders, while workers are left.
   final byRemainder = [for (var i = 0; i < weights.length; i++) i]
