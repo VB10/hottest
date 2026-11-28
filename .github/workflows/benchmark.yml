@@ -56,13 +56,14 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 350
     env:
-      FLUTTER_ROOT_DIR: ${{ runner.temp }}/flutter
       BENCHMARK_RUNNER: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - name: Flutter ${{ inputs.flutter }}
         run: |
           # A git checkout, which run.dart patches for Skia Gold and restores.
+          FLUTTER_ROOT_DIR=$RUNNER_TEMP/flutter
+          echo "FLUTTER_ROOT_DIR=$FLUTTER_ROOT_DIR" >> "$GITHUB_ENV"
           git clone --filter=blob:none --branch "${{ inputs.flutter }}" https://github.com/flutter/flutter.git "$FLUTTER_ROOT_DIR"
           "$FLUTTER_ROOT_DIR/bin/flutter" --version
           echo "$FLUTTER_ROOT_DIR/bin" >> "$GITHUB_PATH"
