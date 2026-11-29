@@ -993,11 +993,37 @@ List<SharedTestVariable> _sharedTestVariablesOf(String path) {
   }
 }
 
+/// The other files whose tests ran before test [index] in its worker, the
+/// last one first.
+List<String> _filesBefore(int index, Map<int, _Result> results, List<String> names) {
+  final failure = results[index]!;
+  final seq = failure.seq;
+  if (seq == null || failure.worker == null) {
+    return const [];
+  }
+  final own = _split(names[index]).$1;
+  final earlier = [
+    for (final MapEntry(key: other, value: result) in results.entries)
+      if (result.worker == failure.worker && result.seq != null && result.seq! < seq)
+        (result.seq!, _split(names[other]).$1),
+  ]..sort((a, b) => b.$1 - a.$1);
+  return {
+    for (final (_, file) in earlier)
+      if (file != own) file,
+  }.toList();
+}
+
 /// Why [testName] passed alone but failed after other tests in one worker.
 ///
 /// [shared] is the worker it failed in, right after it failed. [fresh] is a
 /// fresh worker right after it passed there.
-void _reportCandidates(String testName, _Result failure, StaticStateSnapshot? shared, StaticStateSnapshot? fresh) {
+void _reportCandidates(
+  String testName,
+  _Result failure,
+  StaticStateSnapshot? shared,
+  StaticStateSnapshot? fresh,
+  List<String> ranBefore,
+) {
   stdout
     ..writeln('\n⚠ failed after other tests in a shared worker, passed in a fresh one: $testName')
     // The fresh worker runs it while the others are done, on an idle CPU.
@@ -1005,6 +1031,12 @@ void _reportCandidates(String testName, _Result failure, StaticStateSnapshot? sh
     ..writeln('  It may depend on timing, on state earlier tests left behind, or both.');
   if (failure.errors.any((it) => it.contains('TimeoutException'))) {
     stdout.writeln('  It timed out, which points to timing.');
+  }
+  if (ranBefore.isNotEmpty) {
+    final more = ranBefore.length > 3 ? ', and ${ranBefore.length - 3} more' : '';
+    stdout.writeln(
+      '  Its worker ran these files before it, the last first: test/${ranBefore.take(3).join(', test/')}$more.',
+    );
   }
   if (shared != null && fresh != null) {
     final ignored = _ignoredStaticFields();
@@ -2447,6 +2479,9 @@ typedef _Declared = ({
   List<String> widgetFree,
 });
 
+/// Counts the results of all workers, see [_Result.seq].
+var _resultSeq = 0;
+
 class _Result {
   _Result(
     this.ms,
@@ -2461,10 +2496,15 @@ class _Result {
     this.processCpuMs,
     this.worker,
     this.at,
+    this.seq,
   });
 
   /// For `HOTTEST_PROFILE`: when the test ended, in milliseconds since epoch.
   final int? at;
+
+  /// The order results arrived in, over all workers, which tells what ran
+  /// before this test in its [worker].
+  final int? seq;
 
   final int ms;
 
@@ -3765,9 +3805,25 @@ class _WorkerPool {
           stillFailing.remove(i);
           final shared = results[i]!;
           if (inOrder) {
-            results[i] = _Result(shared.ms, const [], shared.output, reliesOnEarlierTests: true);
+            results[i] = _Result(
+              shared.ms,
+              const [],
+              shared.output,
+              reliesOnEarlierTests: true,
+              worker: shared.worker,
+              at: shared.at,
+              seq: shared.seq,
+            );
           } else {
-            results[i] = _Result(shared.ms, shared.errors, shared.output, isolationDependent: true);
+            results[i] = _Result(
+              shared.ms,
+              shared.errors,
+              shared.output,
+              isolationDependent: true,
+              worker: shared.worker,
+              at: shared.at,
+              seq: shared.seq,
+            );
             _history.markOwnWorker(file);
           }
           if (failureStates.containsKey(i)) {
@@ -3828,7 +3884,10 @@ class _WorkerPool {
       ]);
       for (final e in results.entries) {
         if (e.value.isolationDependent) {
-          reports.add(() => _reportCandidates(names[e.key], e.value, failureStates[e.key], freshStates[e.key]));
+          final ranBefore = _filesBefore(e.key, results, names);
+          reports.add(
+            () => _reportCandidates(names[e.key], e.value, failureStates[e.key], freshStates[e.key], ranBefore),
+          );
         }
       }
     }
@@ -4287,6 +4346,7 @@ class _Worker {
             processCpuMs: map['processCpuMs'] as int?,
             worker: id,
             at: map['at'] as int?,
+            seq: _resultSeq++,
           ),
         );
       case 'BYE':
