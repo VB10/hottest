@@ -13,7 +13,8 @@ import 'sdk.dart';
 
 final _benchmarkDir = File.fromUri(Platform.script).parent;
 final _hottest = '${_benchmarkDir.parent.path}/bin/hottest';
-const _timeout = Duration(minutes: 30);
+/// Longer than the longest suite, lotti under flutter test on a 4 core runner.
+const _timeout = Duration(hours: 2);
 
 // `flutter test -r expanded` ends with `00:05 +445 ~2 -1: Some tests failed.`
 final _officialSummary = RegExp(
