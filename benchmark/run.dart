@@ -440,7 +440,6 @@ Future<_Run> _run(String name, String scenario, List<String> command, String roo
   );
   // A hung run is killed, so it fails instead of blocking the benchmark.
   final killer = Timer(_timeout, process.kill);
-  final cpu = await _CpuSampler.start();
   final output = StringBuffer();
   Future<void> collect(Stream<List<int>> stream) async {
     await for (final text in stream.transform(utf8.decoder)) {
@@ -452,14 +451,15 @@ Future<_Run> _run(String name, String scenario, List<String> command, String roo
   final exitCode = await process.exitCode;
   stopwatch.stop();
   killer.cancel();
-  final busy = await cpu.stop();
   logFile.writeAsStringSync('\$ ${command.join(' ')}\n$output');
-  final run =
-      _Run(command, stopwatch.elapsedMicroseconds / 1e6, exitCode, _counts(runner, output.toString()), logFile.path)
-        ..goldMisses = goldMisses == null ? null : _gold!.misses - goldMisses
-        ..cpu = busy;
-  final cpuText = busy == null ? '' : ' cpu=${busy['mean']}%';
-  stdout.writeln('$name $scenario $runner ${run.seconds.toStringAsFixed(3)}s exit=$exitCode ${run.counts}$cpuText');
+  final run = _Run(
+    command,
+    stopwatch.elapsedMicroseconds / 1e6,
+    exitCode,
+    _counts(runner, output.toString()),
+    logFile.path,
+  )..goldMisses = goldMisses == null ? null : _gold!.misses - goldMisses;
+  stdout.writeln('$name $scenario $runner ${run.seconds.toStringAsFixed(3)}s exit=$exitCode ${run.counts}');
   return run;
 }
 
@@ -774,95 +774,12 @@ class _Run {
   /// waited on its rate limit.
   int? goldMisses;
 
-  /// How busy all logical CPUs of the machine were while it ran, see [_CpuSampler].
-  Map<String, dynamic>? cpu;
-
   Map<String, dynamic> toJson() => {
     'seconds': seconds,
     'exit_code': exitCode,
     'counts': counts,
     'valid': valid,
     'gold_cache_misses': ?goldMisses,
-    'cpu': ?cpu,
     'log': log,
   };
-}
-
-/// Samples once a second how busy all logical CPUs of the machine are, in
-/// percent of all of them, from `/proc/stat` on Linux and `top` on macOS.
-/// The machine runs nothing else while a run is timed, see [_waitIdle].
-class _CpuSampler {
-  _CpuSampler._();
-
-  final _samples = <int>[];
-  Timer? _timer;
-  Process? _top;
-  List<int>? _first;
-  List<int>? _last;
-
-  static Future<_CpuSampler> start() async {
-    final sampler = _CpuSampler._();
-    if (Platform.isLinux) {
-      sampler._first = sampler._last = _procStat();
-      sampler._timer = Timer.periodic(const Duration(seconds: 1), (_) {
-        final now = _procStat();
-        sampler._samples.add(_busy(sampler._last!, now).round());
-        sampler._last = now;
-      });
-    } else if (Platform.isMacOS) {
-      final top = await Process.start('top', ['-l', '0', '-s', '1', '-n', '0']);
-      sampler._top = top;
-      final usage = RegExp(r'CPU usage: [\d.]+% user, [\d.]+% sys, ([\d.]+)% idle');
-      var lines = 0;
-      top.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen((line) {
-        final match = usage.firstMatch(line);
-        // The first sample of top counts since boot.
-        if (match != null && lines++ > 0) {
-          sampler._samples.add((100 - double.parse(match.group(1)!)).round());
-        }
-      });
-      top.stderr.drain<void>();
-    }
-    return sampler;
-  }
-
-  /// The mean and percentiles of the samples, null on other platforms.
-  Future<Map<String, dynamic>?> stop() async {
-    _timer?.cancel();
-    _top?.kill();
-    await _top?.exitCode;
-    if (_first == null && _top == null) {
-      return null;
-    }
-    final sorted = [..._samples]..sort();
-    int? at(double fraction) => sorted.isEmpty ? null : sorted[((sorted.length - 1) * fraction).round()];
-    final mean = _first != null
-        ? _busy(_first!, _procStat())
-        : sorted.isEmpty
-        ? null
-        : sorted.reduce((a, b) => a + b) / sorted.length;
-    return {
-      'mean': mean == null ? null : (mean * 10).round() / 10,
-      'p10': at(0.1),
-      'p50': at(0.5),
-      'p90': at(0.9),
-      // One per second, for a plot of the run.
-      'samples': _samples,
-    };
-  }
-
-  /// user nice system idle iowait irq softirq steal of all CPUs together.
-  static List<int> _procStat() {
-    final line = File('/proc/stat').readAsLinesSync().first;
-    return line.split(RegExp(r'\s+')).skip(1).take(8).map(int.parse).toList();
-  }
-
-  static double _busy(List<int> before, List<int> after) {
-    var total = 0;
-    for (var i = 0; i < before.length; i++) {
-      total += after[i] - before[i];
-    }
-    final idle = after[3] - before[3] + after[4] - before[4];
-    return total == 0 ? 0 : 100 * (total - idle) / total;
-  }
 }

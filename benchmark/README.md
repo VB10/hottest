@@ -13,7 +13,6 @@ A fixture with `"flutter": "<tag or commit>"` runs on the Flutter version its pr
 The others run on `--flutter-root`.
 `"args"` are passed to both runners, like the `--exclude-tags` of the project's CI, `"submodules": true` checks out the submodules, `"setup"` lists the shell commands the project's CI runs before its tests, like a stub for a gitignored file, and `"build_runner": true` generates the files that are not checked in.
 `"requires": {"<os>": {"<path>": "<how to install it>"}}` names a file the tests load on that OS, like lotti's libmpv on macOS; `run.dart` stops before the first run while one is missing.
-Every run records how busy all CPUs of the machine were, once a second, as `cpu` in `results.json`.
 `--scenarios=none` only runs the reference runs, to check that both runners run the same tests green on a machine before timing them.
 The `flutter` fixture is the framework's own suite, `packages/flutter/test` of the SDK, at the SDK's commit.
 `run.dart` writes `benchmark/results/<time>/results.json` with every sample, the machine, the SDK version and the hottest commit, and the full output of every run to `logs/`.
