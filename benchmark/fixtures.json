@@ -120,15 +120,6 @@
       "test/core/services/model_spec/ollama_model_service_test.dart"
     ]
   },
-  "prism": {
-    "url": "https://github.com/Hash-Studios/Prism",
-    "sha": "96431522ce652ad8583eec61d09cf87067fd71f3",
-    "path": ".",
-    "setup": [
-      "tool/write_firebase_options_stub.sh"
-    ],
-    "flutter": "3.47.9"
-  },
   "plezy": {
     "url": "https://github.com/edde746/plezy",
     "sha": "b3d4e66da12e340c8653c777f85aef5bb777ad97",
