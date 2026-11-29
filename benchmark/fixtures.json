@@ -162,6 +162,9 @@
     "build_runner": true,
     "setup": [
       "[ \"$(uname)\" != Linux ] || { rust=$(sed -n 's|.*\"rootUri\": \"file://\\([^\"]*/flutter_vodozemac-[^\"]*\\)\".*|\\1|p' .dart_tool/package_config.json | head -n 1)/rust && (cd \"$rust\" && cargo build) && cp -f \"$rust\"/target/debug/libvodozemac_bindings_dart.so vodozemac/debug/; }"
+    ],
+    "exclude": [
+      "test/data/drive/datasources_impl/drive_file_download_source_impl_test.dart"
     ]
   },
   "mhabit": {

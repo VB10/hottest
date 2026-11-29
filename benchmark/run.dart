@@ -99,7 +99,17 @@ Future<void> _main(List<String> arguments) async {
     'machine': await _machine(),
     'flutter': await _capture(['$_defaultFlutterRoot/bin/flutter', '--version', '--machine']),
     'hottest_commit': await _capture(['git', '-C', _benchmarkDir.parent.path, 'rev-parse', 'HEAD']),
-    'hottest_dirty': (await _capture(['git', '-C', _benchmarkDir.parent.path, 'status', '--porcelain'])).isNotEmpty,
+    // Results of this and earlier runs are no change to hottest.
+    'hottest_dirty': (await _capture([
+      'git',
+      '-C',
+      _benchmarkDir.parent.path,
+      'status',
+      '--porcelain',
+      '--',
+      '.',
+      ':!benchmark/results',
+    ])).isNotEmpty,
     'fixtures_file': fixturesFile.uri.pathSegments.last,
     'concurrency': _concurrency ?? 'default',
     // What each runner picks without a flag: test_core takes half the
