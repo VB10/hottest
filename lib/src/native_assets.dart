@@ -44,12 +44,14 @@ Future<bool> buildNativeAssets({
     logger: logger,
     dartExecutable: File(dartExecutable).absolute.uri,
     fileSystem: const LocalFileSystem(),
-    packageLayout: PackageLayout.fromPackageConfig(
-      const LocalFileSystem(),
-      packageConfig,
-      packageConfigUri,
-      runPackage,
-      includeDevDependencies: true,
+    packageLayout: _OwnBuildDirectory(
+      PackageLayout.fromPackageConfig(
+        const LocalFileSystem(),
+        packageConfig,
+        packageConfigUri,
+        runPackage,
+        includeDevDependencies: true,
+      ),
     ),
     userDefines: UserDefines(workspacePubspec: packageConfigUri.resolve('../pubspec.yaml')),
   );
@@ -99,4 +101,39 @@ KernelAsset? _kernelAsset(CodeAsset asset, Target target) {
       return null;
   }
   return KernelAsset(id: asset.id, target: target, path: path);
+}
+
+/// Keeps hottest's builds of the hooks in `.dart_tool/hottest/hooks_runner/`,
+/// apart from those of `flutter test` in `.dart_tool/hooks_runner/`.
+///
+/// Both key a hook's compiled script on the Dart version of the process that
+/// runs the hooks, hottest's own executable here and the Flutter tool there.
+/// Where those differ and the build configuration does not, as for widget
+/// tests on Linux, a shared directory makes each rebuild the other's, a C
+/// library on every run.
+class _OwnBuildDirectory implements PackageLayout {
+  _OwnBuildDirectory(this._layout);
+
+  final PackageLayout _layout;
+
+  @override
+  PackageConfig get packageConfig => _layout.packageConfig;
+
+  @override
+  Uri get packageConfigUri => _layout.packageConfigUri;
+
+  @override
+  String get runPackageName => _layout.runPackageName;
+
+  @override
+  bool get includeDevDependencies => _layout.includeDevDependencies;
+
+  @override
+  Uri get dartTool => _layout.dartTool;
+
+  @override
+  Uri get dartToolHooksRunner => _layout.dartTool.resolve('hottest/hooks_runner/');
+
+  @override
+  Uri packageRoot(String packageName) => _layout.packageRoot(packageName);
 }
