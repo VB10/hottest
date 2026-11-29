@@ -412,8 +412,22 @@ Future<int> _runOnce(_Options options) async {
   final isCachePersisted = ['kernel', 'packages'].any((it) => Directory('$_cacheRoot/$it').existsSync());
   final sdk = _Sdk.locate(options.sdk);
   final phases = <String, int>{};
+  // The bundle is only read by the workers, so it builds while the build
+  // hooks run and the tests compile. flutter test runs the hooks for it in
+  // a configuration of its own, a single core each for a C library.
+  final assetsPhase = Stopwatch()..start();
+  final assetsRebuilt = _ensureTestAssets(sdk).whenComplete(assetsPhase.stop);
+  // Not awaited before the hooks are built.
+  unawaited(assetsRebuilt.then((_) {}, onError: (_) {}));
+
   final hooks = Stopwatch()..start();
-  await _buildNativeAssets(sdk);
+  try {
+    await _buildNativeAssets(sdk);
+  } catch (_) {
+    // The bundling puts back the project's analysis_options.yaml when done.
+    await assetsRebuilt.then((_) {}, onError: (_) {});
+    rethrow;
+  }
   if (_nativeAssets != null) {
     phases['build hooks'] = hooks.elapsedMilliseconds;
   }
@@ -421,6 +435,7 @@ Future<int> _runOnce(_Options options) async {
   var phase = Stopwatch()..start();
   final testFiles = _testFiles(options);
   if (testFiles.isEmpty) {
+    await assetsRebuilt.then((_) {}, onError: (_) {});
     stderr.writeln('No test files to run, test files end with _test.dart.');
     return 1;
   }
@@ -447,10 +462,6 @@ Future<int> _runOnce(_Options options) async {
       fingerprintFile.existsSync() &&
       fingerprintFile.readAsStringSync() == fingerprint;
   phases['scan'] = phase.elapsedMilliseconds;
-
-  // The bundle is only read by the workers, so it builds while compiling.
-  final assetsPhase = Stopwatch()..start();
-  final assetsRebuilt = _ensureTestAssets(sdk).whenComplete(assetsPhase.stop);
 
   phase = Stopwatch()..start();
   var broken = const <String, String>{};
@@ -589,6 +600,10 @@ Future<int> _runOnce(_Options options) async {
       stdout.writeln('  ${'sum of test cpu'.padRight(18)} ${cpuMs}ms');
     }
     stdout.writeln('  ${'total'.padRight(18)} ${total.elapsedMilliseconds}ms');
+    // A hook that runs every time, like for a changed environment variable.
+    for (final reason in _hookReruns) {
+      stdout.writeln('  $reason');
+    }
   }
   if (flaky > 0 && !options.isolateFiles) {
     stdout.writeln(
@@ -1667,6 +1682,9 @@ String? _fingerprint(File sourcesFile, List<String> compileFlags) {
 /// [buildNativeAssets], null without build hooks.
 File? _nativeAssets;
 
+/// Why build hooks ran again in this run instead of using their cached output.
+final _hookReruns = <String>[];
+
 /// Runs the build hooks, like `dart test` and `flutter test` before they
 /// compile. Rewrites the file only when the assets moved, its time is part
 /// of the fingerprint of the compiled tests.
@@ -1678,6 +1696,7 @@ Future<void> _buildNativeAssets(_Sdk sdk) async {
     packageConfigPath: _packageConfigPath,
     runPackage: _packageName(),
     nativeAssetsFile: built,
+    onRerun: _hookReruns.add,
   );
   if (!hasHooks) {
     _nativeAssets = null;

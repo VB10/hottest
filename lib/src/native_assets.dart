@@ -17,19 +17,28 @@ import 'package:package_config/package_config.dart';
 /// [nativeAssetsFile], for the compiler's `--native-assets`.
 ///
 /// Returns false when no package has a build hook, and throws when one
-/// fails, with its output in the message.
+/// fails, with its output in the message. [onRerun] gets why a hook ran
+/// again instead of using its cached output, like
+/// `Rerunning build for sqlite3 in <dir>. Input changed`.
 Future<bool> buildNativeAssets({
   required String dartExecutable,
   required String packageConfigPath,
   required String runPackage,
   required File nativeAssetsFile,
+  void Function(String reason)? onRerun,
 }) async {
   final packageConfigUri = File(packageConfigPath).absolute.uri;
   final packageConfig = await loadPackageConfigUri(packageConfigUri);
   final output = StringBuffer();
   final logger = Logger.detached('hottest native assets')
-    ..level = Level.WARNING
-    ..onRecord.listen((record) => output.writeln(record.message));
+    ..level = Level.INFO
+    ..onRecord.listen((record) {
+      if (record.level >= Level.WARNING) {
+        output.writeln(record.message);
+      } else if (record.message.startsWith('Rerunning ')) {
+        onRerun?.call(record.message);
+      }
+    });
   final runner = NativeAssetsBuildRunner(
     logger: logger,
     dartExecutable: File(dartExecutable).absolute.uri,
