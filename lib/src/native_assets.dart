@@ -19,7 +19,8 @@ import 'package:package_config/package_config.dart';
 /// Returns false when no package has a build hook, and throws when one
 /// fails, with its output in the message. [onRerun] gets why a hook ran
 /// again instead of using its cached output, like
-/// `Rerunning build for sqlite3 in <dir>. Input changed`.
+/// `Rerunning build for sqlite3 in <dir>. Input changed`, or why its Dart
+/// script compiled again.
 Future<bool> buildNativeAssets({
   required String dartExecutable,
   required String packageConfigPath,
@@ -35,7 +36,7 @@ Future<bool> buildNativeAssets({
     ..onRecord.listen((record) {
       if (record.level >= Level.WARNING) {
         output.writeln(record.message);
-      } else if (record.message.startsWith('Rerunning ')) {
+      } else if (record.message.startsWith('Rerunning ') || record.message.startsWith('Recompiling ')) {
         onRerun?.call(record.message);
       }
     });
