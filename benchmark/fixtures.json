@@ -108,7 +108,12 @@
     "flutter": "3.47.9",
     "args": [
       "--exclude-tags=eval-live"
-    ]
+    ],
+    "requires": {
+      "macos": {
+        "/opt/homebrew/bin/mpv": "brew install mpv"
+      }
+    }
   },
   "kelivo": {
     "url": "https://github.com/Chevey339/kelivo",
