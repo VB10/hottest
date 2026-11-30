@@ -699,7 +699,7 @@ Future<({String? filter, bool restart})> _watchSession(
   // The compiled content of the project's files, path dependencies
   // included, to see what a change does to variables hot reload keeps.
   // The pub cache and the SDK would cost too much memory.
-  final project = '${Directory.current.path}/';
+  final project = '${Directory.current.path}${Platform.pathSeparator}';
   final compiled = {
     for (final path in compiler.sourcePaths)
       if (path.startsWith(project)) path: File(path).readAsStringSync(),
@@ -760,7 +760,7 @@ Future<({String? filter, bool restart})> _watchSession(
     // A new file in an asset directory may be a new asset.
     final isAsset = assetFiles.contains(event.path) || assetDirectories.contains(File(event.path).parent.path);
     if (isAsset) {
-      stdout.writeln('${event.path.split('/').last} changed, restarting.');
+      stdout.writeln('${_baseName(event.path)} changed, restarting.');
       if (!done.isCompleted) {
         done.complete(true);
       }
@@ -790,9 +790,9 @@ Future<({String? filter, bool restart})> _watchSession(
         final unread = <String>[];
         for (final MapEntry(key: path, value: content) in contents.entries) {
           final (:changed, :parses) = await analysis.changedInitializers(before: compiled[path], after: content);
-          retained.addAll([for (final name in changed) '${path.split('/').last} $name']);
+          retained.addAll([for (final name in changed) '${_baseName(path)} $name']);
           if (parses != true) {
-            unread.add(path.split('/').last);
+            unread.add(_baseName(path));
           }
         }
         if (retained.isNotEmpty) {
@@ -853,7 +853,7 @@ Future<({String? filter, bool restart})> _watchSession(
   watchNewRoots();
 
   void onDependencies(FileSystemEvent event) {
-    final name = event.path.split('/').last;
+    final name = _baseName(event.path);
     if (name == 'pubspec.lock' || name == 'package_config.json') {
       stdout.writeln('$name changed, restarting.');
       if (!done.isCompleted) {
@@ -911,7 +911,7 @@ class _PackageConfig {
           return (
             name: package['name'] as String,
             root: _withoutSlash(root.toFilePath()),
-            lib: _withSlash(lib.toFilePath()),
+            lib: _withSeparator(lib.toFilePath()),
           );
         }(),
     ]..sort((a, b) => b.lib.length.compareTo(a.lib.length));
@@ -927,7 +927,8 @@ class _PackageConfig {
     final absolute = File(path).absolute.path;
     for (final package in _packages) {
       if (absolute.startsWith(package.lib)) {
-        return Uri.parse('package:${package.name}/${absolute.substring(package.lib.length)}');
+        final path = absolute.substring(package.lib.length).replaceAll(r'\', '/');
+        return Uri.parse('package:${package.name}/$path');
       }
     }
     return File(absolute).uri;
@@ -944,9 +945,24 @@ class _PackageConfig {
   }
 }
 
+/// A URI, or a path of one, that ends with `/`.
 String _withSlash(String path) => path.endsWith('/') ? path : '$path/';
 
-String _withoutSlash(String path) => path.endsWith('/') ? path.substring(0, path.length - 1) : path;
+/// A file path without the separator at its end, either one on Windows.
+String _withoutSlash(String path) {
+  final ends = path.endsWith('/') || (Platform.isWindows && path.endsWith(r'\'));
+  return ends ? path.substring(0, path.length - 1) : path;
+}
+
+/// A file path that ends with the separator of the platform, `\` on
+/// Windows, like the paths of the files a watcher reports there.
+String _withSeparator(String path) {
+  final separator = Platform.pathSeparator;
+  return path.endsWith(separator) ? path : '${_withoutSlash(path)}$separator';
+}
+
+/// The last segment of a file path, after either separator on Windows.
+String _baseName(String path) => path.split(Platform.isWindows ? RegExp(r'[/\\]') : RegExp('/')).last;
 
 String _packageName() {
   final name = RegExp(r'^name:\s*(\S+)', multiLine: true).firstMatch(File('pubspec.yaml').readAsStringSync());

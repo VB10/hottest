@@ -11,6 +11,10 @@
 #   HOTTEST_DOWNLOAD_URL   where the release files are, instead of GitHub
 #
 # Running it again updates hottest.
+
+# A script block, so `irm | iex` leaves the preferences and variables of the
+# calling shell alone.
+& {
 $ErrorActionPreference = 'Stop'
 
 $repo = if ($env:HOTTEST_REPO) { $env:HOTTEST_REPO } else { 'passsy/hottest' }
@@ -49,11 +53,13 @@ try {
 
   New-Item -ItemType Directory -Force -Path $binDir | Out-Null
   $exe = Join-Path $binDir 'hottest.exe'
-  # A running hottest.exe can't be overwritten, but it can be renamed.
+  # A running hottest.exe can't be overwritten, but it can be renamed. An
+  # old one from an earlier update may still run too, so each gets a name of
+  # its own, and those that no longer run go.
+  Get-ChildItem -Path $binDir -Filter 'hottest.exe.*.old' -ErrorAction SilentlyContinue |
+    Remove-Item -Force -ErrorAction SilentlyContinue
   if (Test-Path $exe) {
-    $old = "$exe.old"
-    Remove-Item -Force -ErrorAction SilentlyContinue $old
-    Move-Item -Force $exe $old
+    Move-Item $exe "$exe.$([System.Guid]::NewGuid().ToString('N')).old"
   }
   Move-Item -Force (Join-Path $temp 'hottest.exe') $exe
   $installed = & $exe --version
@@ -63,14 +69,28 @@ try {
   Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $temp
 }
 
-$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-$entries = if ($userPath) { $userPath -split ';' } else { @() }
-if ($entries -contains $binDir) { return }
-if ($env:HOTTEST_NO_MODIFY_PATH) {
-  Write-Host "Add $binDir to your PATH."
-  return
+# The PATH of the user as the registry stores it: GetEnvironmentVariable
+# expands entries like %USERPROFILE%\bin, and SetEnvironmentVariable would
+# store them expanded, as a plain string.
+$key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+try {
+  $userPath = $key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+  $entries = @($userPath -split ';' | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') })
+  if ($entries -contains $binDir.TrimEnd('\')) { return }
+  if ($env:HOTTEST_NO_MODIFY_PATH) {
+    Write-Host "Add $binDir to your PATH."
+    return
+  }
+  $newPath = if ($userPath) { "$binDir;$userPath" } else { $binDir }
+  $kind = if ($userPath) { $key.GetValueKind('Path') } else { [Microsoft.Win32.RegistryValueKind]::ExpandString }
+  $key.SetValue('Path', $newPath, $kind)
+} finally {
+  $key.Close()
 }
-$newPath = if ($userPath) { "$binDir;$userPath" } else { $binDir }
-[Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
+# Writing the registry alone does not tell Explorer and new terminals, setting
+# a variable through Windows does.
+[Environment]::SetEnvironmentVariable('HOTTEST_INSTALL_NOTIFY', '1', 'User')
+[Environment]::SetEnvironmentVariable('HOTTEST_INSTALL_NOTIFY', $null, 'User')
 $env:Path = "$binDir;$env:Path"
 Write-Host "Added $binDir to your user PATH, open a new terminal to use hottest."
+}
