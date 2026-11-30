@@ -99,7 +99,13 @@ Future<void> _main(List<String> arguments) async {
   // display sleep, not from sleep with the lid closed, which _sleepsDuring
   // catches.
   if (Platform.isMacOS) {
-    await Process.start('caffeinate', ['-dimsu', '-w', '$pid'], mode: ProcessStartMode.detached);
+    try {
+      // From /usr/bin, which a PATH might lack.
+      await Process.start('/usr/bin/caffeinate', ['-dimsu', '-w', '$pid'], mode: ProcessStartMode.detached);
+    } on ProcessException catch (error) {
+      // The power log still catches a sleep.
+      stderr.writeln('caffeinate could not keep the Mac awake: ${error.message}');
+    }
   }
 
   final results = <String, dynamic>{
@@ -476,6 +482,8 @@ Future<_Run> _run(String name, String scenario, List<String> command, String roo
   return run;
 }
 
+var _warnedNoPowerLog = false;
+
 /// The sleep and wake events of the Mac from [start] to [end], from its power
 /// log, like `10:22:37 Sleep Entering Sleep state due to 'Dark Wake Thermal
 /// Emergency'`.
@@ -489,8 +497,12 @@ Future<List<String>> _sleepsDuring(DateTime start, DateTime end) async {
   }
   final ProcessResult result;
   try {
-    result = await Process.run('pmset', ['-g', 'log']);
-  } on ProcessException {
+    result = await Process.run('/usr/bin/pmset', ['-g', 'log']);
+  } on ProcessException catch (error) {
+    if (!_warnedNoPowerLog) {
+      _warnedNoPowerLog = true;
+      stderr.writeln('pmset could not read the power log, a sleep during a sample goes unnoticed: ${error.message}');
+    }
     return const [];
   }
   final event = RegExp(r'^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d) ([+-]\d{4}) +(Sleep|DarkWake|Wake)\s+(.*)$');
