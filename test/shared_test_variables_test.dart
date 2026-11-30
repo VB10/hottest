@@ -1,5 +1,11 @@
-import 'package:hottest/src/shared_test_variables.dart';
+import 'package:hottest/src/analysis.dart';
 import 'package:test/test.dart';
+
+import '../tool/analysis_helper.dart' as helper;
+
+List<SharedTestVariable> findSharedTestVariables(String source, {required String path}) {
+  return [for (final it in helper.sharedTestVariables(source, path: path)) SharedTestVariable.fromJson(path, it)];
+}
 
 List<String> _find(String source) {
   return findSharedTestVariables(source, path: 'a_test.dart').map((it) => '${it.name} ${it.reason.name}').toList();
@@ -215,7 +221,7 @@ void main() {
   });
 
   group('what keeps the tests of a file in one worker', () {
-    String? sharedSetUp(String source) => findSharedSetUp(source, path: 'a_test.dart')?.toString();
+    Map<String, Object?>? sharedSetUp(String source) => helper.sharedSetUp(source, path: 'a_test.dart');
 
     test('an object main creates and the tests change', () {
       expect(
@@ -225,7 +231,25 @@ void main() {
   test('a', () => events.add('a'));
 }
 '''),
-        'a_test.dart:2 events is created once and changed by the tests',
+        {'line': 2, 'name': 'events'},
+      );
+    });
+
+    test('a file that does not parse throws, hottest keeps its tests in one worker', () {
+      expect(() => sharedSetUp('void main() {'), throwsFormatException);
+    });
+
+    test('not a value that goes to a named argument', () {
+      expect(
+        sharedSetUp('''
+void main() {
+  final start = DateTime(2025);
+  test('a', () {
+    check(at: start.add(const Duration(seconds: 1)));
+  });
+}
+'''),
+        isNull,
       );
     });
 

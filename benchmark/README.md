@@ -5,20 +5,64 @@ Every number hottest publishes comes from these scripts, and anyone can run them
 ```bash
 dart benchmark/prepare.dart --flutter-root=<flutter sdk>
 dart benchmark/run.dart --flutter-root=<flutter sdk> [--fixtures=go_router,bloc] \
-  [--scenarios=warm,edit,cold,watch] [--runs=5] [--concurrency=8]
+  [--scenarios=warm,edit,cold,watch,cached|none] [--runs=5] [--concurrency=8|default] [--ci]
 ```
 
-`prepare.dart` clones each fixture of [fixtures.json](fixtures.json) at its pinned commit into `benchmark/.fixtures` and runs `pub get` with that SDK.
+`prepare.dart` clones each fixture of [fixtures.json](fixtures.json) at its pinned commit into `benchmark/.fixtures` and runs `pub get` with the fixture's SDK.
+A fixture with `"flutter": "<tag or commit>"` runs on the Flutter version its project pins, in its `.fvmrc`, a `.flutter` submodule, `pubspec.yaml` or the CI workflow that runs its tests; [puro2](https://puro2.phntm.xyz) installs it once into `~/.puro/envs`.
+The others run on `--flutter-root`.
+`"args"` are passed to both runners, like the `--exclude-tags` of the project's CI, `"submodules": true` checks out the submodules, `"setup"` lists the shell commands the project's CI runs before its tests, like a stub for a gitignored file, and `"build_runner": true` generates the files that are not checked in.
+`"requires": {"<os>": {"<path>": "<how to install it>"}}` names a file the tests load on that OS, like lotti's libmpv on macOS; `run.dart` stops before the first run while one is missing.
+`--scenarios=none` only runs the reference runs, to check that both runners run the same tests green on a machine before timing them.
 The `flutter` fixture is the framework's own suite, `packages/flutter/test` of the SDK, at the SDK's commit.
 `run.dart` writes `benchmark/results/<time>/results.json` with every sample, the machine, the SDK version and the hottest commit, and the full output of every run to `logs/`.
 
+## Three numbers
+
+hottest publishes three comparisons, each for its own question.
+
+| | Command | Question |
+| --- | --- | --- |
+| **Developer machine** | `--concurrency=default` | How long does a human or an agent wait for `flutter test` against `hottest`, as both come? |
+| **CI server** | `--ci --concurrency=default --scenarios=cold,cached` | How long does a CI job take? |
+| **Same parallelism** | `--concurrency=8` | Which runner is faster with the same processes? hottest compares its own changes with this one. |
+
+- **Default parallelism.** Without a flag `flutter test` and `dart test` run half the logical CPUs at once.
+  hottest starts 3 workers per 4 CPUs it may use, also in a container that limits them, and 4 under `--watch`.
+  The results record the default of `flutter test` and the workers of every hottest run.
+- **Same parallelism.** `flutter test --concurrency=N` and `dart test --concurrency=N` run against `hottest --workers=N`.
+  Anyone can pick another N, a smaller one makes `flutter test` look better on a big machine.
+- **CI.** `--ci` sets `CI=true` for both runners, which CI servers set.
+  hottest then fills a cache it found from an earlier job before it ends, inside the time, instead of in the background, and fills none without one.
+  Most CI jobs keep no cache, `cold` measures that; `cached` shows what each runner gains from one.
+  [benchmark.yml](../.github/workflows/benchmark.yml) runs it on GitHub Actions or Blacksmith runners, one job per fixture and runner.
+
+### Top pub.dev packages
+
+[top_packages.json](top_packages.json) holds the 100 most liked packages on pub.dev that have tests this setup can run, 86 of them, at the commit measured on 2026-11-27.
+Packages of one repository share a checkout.
+The same scripts run them, under the same rules:
+
+```bash
+dart benchmark/prepare.dart --flutter-root=<flutter sdk> --fixtures-file=top_packages.json
+dart benchmark/run.dart --flutter-root=<flutter sdk> --fixtures-file=top_packages.json --scenarios=warm,cold --runs=3
+```
+
+Left out are the packages that live in the Dart SDK repository (vm_service, analyzer, meta, frontend_server_client, dds, dds_service_extensions), the ones without tests (web, json_annotation, lints, flutter_lints, node_preamble), and win32, jni and devtools_shared, whose tests need setup a Mac lacks.
+Some tests need more on the machine: the `test` package Node and Chrome, `sse` and `webdriver` chromedriver.
+Without them those tests fail, and the package has no valid sample on that machine.
+
 ## Rules
 
-- **Same SDK.** Both runners use the Flutter SDK given with `--flutter-root`, also for `pub get`.
-- **Same parallelism.** `flutter test --concurrency=N` and `dart test --concurrency=N` run against `hottest --workers=N`, 8 by default.
-- **Same tests, same result.** A first run of each runner is discarded, and it records the passed, skipped and failed counts of `flutter test`.
-  A sample whose counts differ, or whose exit code disagrees with them, is marked invalid in the results.
-  A flaky test of hottest passed in a fresh worker, so it counts as passed.
+- **Same SDK.** Both runners use the fixture's Flutter SDK, also for `pub get`: the version the project pins, or the one given with `--flutter-root`.
+- **Same parallelism, or each its default.** See [Three numbers](#three-numbers), `--concurrency=8` when not given.
+- **Same tests, same result.** A first run of each runner is discarded.
+  Both write a JSON report of it, and the outcome of every test must be the same in both, by file and name.
+  Otherwise every sample of the fixture is invalid, and the results list the tests that differ.
+  The reference run of `flutter test` records its passed, skipped and failed counts.
+- **Only green runs count.** A sample with a failed test, an exit code other than 0, or other counts than the reference is marked invalid in the results.
+  A fixture that fails a test on a machine has no valid sample there.
+  A flaky test of hottest passed in a fresh worker, so it counts as passed, and the sample records it as flaky.
 - **Same network.** hottest blocks the network by default, `flutter test` does not, so hottest runs with `--allow-network`.
   Without it, Flutter's golden comparator would skip its comparisons under hottest.
 - **Skia Gold from a local cache.** For the `flutter` fixture, [gold_cache.dart](gold_cache.dart) answers the requests of Flutter's golden comparator, for both runners alike.
@@ -34,7 +78,8 @@ The `flutter` fixture is the framework's own suite, `packages/flutter/test` of t
 | --- | --- | --- |
 | `warm` | nothing changed since the last run | rerunning the suite, as before a commit |
 | `edit` | a new function appended to a library file of the package | the edit-and-test loop |
-| `cold` | `build/`, `.dart_tool/flutter_build` and hottest's cache deleted | a first run on a fresh CI machine without a cache |
+| `cold` | `build/`, `.dart_tool/flutter_build`, `.dart_tool/test` (the kernel of `dart test`) and hottest's compile caches deleted, not the executable `bin/hottest` compiles of itself | a first run on a fresh CI machine without a cache |
+| `cached` | every cache kept, every other file of the checkout given a new modification time | a CI job that restores the caches of both runners into a fresh clone |
 | `watch` | the same edit, then `flutter test <file>`, against a running `hottest --watch <file>` measured from the save to the result | the loop while working on one test |
 
 `flutter test` has no watch mode, so `watch` compares against what a developer runs instead.

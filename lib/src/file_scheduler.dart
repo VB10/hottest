@@ -193,6 +193,22 @@ class FileScheduler {
     return batch;
   }
 
+  /// The file [worker] claimed, while it has tests left.
+  String? claimedBy(int worker) {
+    final file = _owner[worker];
+    return file != null && _remaining[file]!.isNotEmpty ? file : null;
+  }
+
+  /// [worker] takes no more tests. The tests left of the file it claimed go
+  /// to the next worker that claims a file, in their order.
+  void leave(int worker) {
+    final file = _owner.remove(worker);
+    if (file != null && _remaining[file]!.isNotEmpty && !_unclaimed.contains(file)) {
+      _unclaimed.insert(0, file);
+    }
+    _notify();
+  }
+
   /// Puts back [indices] that were handed out to a worker that stopped
   /// before it ran them, to run first.
   void giveBack(List<int> indices) {

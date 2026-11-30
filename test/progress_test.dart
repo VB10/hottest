@@ -2,8 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:hottest/src/analysis.dart';
 import 'package:hottest/src/progress.dart';
-import 'package:hottest/src/shared_test_variables.dart';
 import 'package:hottest/src/test_report.dart';
 import 'package:test/test.dart';
 
@@ -165,8 +165,8 @@ void main() {
     await done;
 
     expect(lines.join().trim().split('\n'), [
-      '⏳ still running after 31.0s: a_test.dart hangs (worker 3)',
-      '⏳ still running after 1m01s: a_test.dart hangs (worker 3)',
+      '⏳ still running after 31.0s: a_test.dart "hangs" (worker 3)',
+      '⏳ still running after 1m01s: a_test.dart "hangs" (worker 3)',
       '.',
     ]);
   });

@@ -15,6 +15,7 @@ import 'package:test_api/src/backend/metadata.dart';
 import 'package:test_api/src/backend/operating_system.dart';
 import 'package:test_api/src/backend/platform_selector.dart';
 import 'package:test_api/src/backend/runtime.dart';
+import 'package:test_api/src/backend/state.dart';
 import 'package:test_api/src/backend/suite.dart';
 import 'package:test_api/src/backend/suite_platform.dart';
 import 'package:test_api/src/backend/test.dart';
@@ -34,9 +35,26 @@ const String protocolPrefix = '\u0001HOTTEST ';
 ///
 /// - stdin: `RUN <index>`, `REDECLARE` (after a hot reload) or `EXIT`
 /// - stdout: `READY <json>` with name and declaration of each test and the
-///   files that need another binding, `RESULT <json>`
+///   files that need another binding, `RESULT <json>`, with the test
+///   binding when a test or the declaration before it installed one
 ///
 /// Output a test prints is captured and only reported when the test fails.
+/// The network of the worker, first thing in the entry's main, before a
+/// test binding mocks HTTP.
+void startNetwork() {
+  // The binding replaces it with its own mock once a file installs it.
+  if (!_allowNetwork) {
+    HttpOverrides.global = _NoNetwork();
+  }
+  // flutter test's bootstrap connects to the tool with a WebSocket before
+  // the test's main, which creates dart:io's one HttpClient of every
+  // WebSocket.connect without a custom client. So a test's WebSocket reaches
+  // the network there also with the binding's mock, which answers HTTP with
+  // 400. A connect to a closed loopback port creates it the same way here,
+  // with hottest's own network rule.
+  WebSocket.connect('ws://127.0.0.1:1').ignore();
+}
+
 Future<void> runWorker(
   Future<void> Function() testMain,
   Future<void> Function(Future<void> Function() testMain) testExecutable,
@@ -49,10 +67,6 @@ Future<void> runWorker(
   // would exit. flutter test's channel to the runner keeps it open.
   final keepAlive = RawReceivePort();
   unawaited(done.future.whenComplete(keepAlive.close));
-  // The binding replaces it with its own mock once a file installs it.
-  if (!_allowNetwork) {
-    HttpOverrides.global = _NoNetwork();
-  }
   runZonedGuarded(() => _runWorker(testMain, testExecutable).then(done.complete), (error, stack) {
     final errors = _currentErrors;
     if (errors != null) {
@@ -82,6 +96,13 @@ Set<String>? _declaring = Platform.environment['HOTTEST_FILES']?.split('\n').whe
 /// Files whose tests need another test binding than the one an earlier file
 /// installed. Their tests run in other workers.
 final Set<String> _otherBinding = {};
+
+/// The files whose main threw while this worker declared them, with the
+/// error. Like those of [_otherBinding], they are left out here: the host
+/// declares them alone in a fresh worker, where state another file left
+/// behind can't break them, and reports them as failed when they throw
+/// there too.
+final Map<String, String> _undeclarable = {};
 
 /// No test reaches the network, also one without the Flutter binding,
 /// whose mock answers every request with a 400. Unlike `dart test`, on
@@ -115,11 +136,31 @@ class _NoNetwork extends HttpOverrides {
 /// Flutter project, which reports it so files of one binding share workers.
 String? Function()? bindingType;
 
+/// `--tags`, which a test's tags must all match, and `--exclude-tags`, of
+/// which none may match, like `flutter test`. A test they leave out is not
+/// run and not reported, not skipped.
+final BooleanSelector _includeTags = _selectors(
+  'HOTTEST_TAGS',
+).fold(BooleanSelector.all, (selector, tag) => selector.intersection(tag));
+final BooleanSelector _excludeTags = _selectors(
+  'HOTTEST_EXCLUDE_TAGS',
+).fold(BooleanSelector.none, (selector, tag) => selector.union(tag));
+
+List<BooleanSelector> _selectors(String variable) => [
+  for (final selector in (jsonDecode(Platform.environment[variable] ?? '[]') as List).cast<String>())
+    BooleanSelector.parse(selector),
+];
+
 /// `--allow-network`, see [_NoNetwork].
 final bool _allowNetwork = Platform.environment['HOTTEST_ALLOW_NETWORK'] == 'true';
 
 /// Real HTTP clients, as without an override.
 class _Network extends HttpOverrides {}
+
+/// The files that declared a test through `testWidgets`, which installs the
+/// test binding. The others may run without any binding, as in `flutter
+/// test`, see `HOTTEST_DEFAULT_BINDING`.
+final Set<String> _widgetFiles = {};
 
 /// Whether this worker declares the test file at [path].
 bool ownsFile(String path) => _declaring?.contains(path) ?? true;
@@ -231,9 +272,9 @@ Future<void> declareFile(
       () => declarer.declare(() => runZoned(declare, zoneValues: {#test.declarer: _RecordingDeclarer(declarer, path)})),
       _allowNetwork ? _Network() : _NoNetwork(),
     );
-  } on Object catch (error) {
+  } on Object catch (error, stack) {
     if (!'$error'.contains('Binding is already initialized')) {
-      rethrow;
+      _undeclarable[path] = '$error\n$stack';
     }
     _otherBinding.add(path);
     return;
@@ -267,6 +308,18 @@ class _RecordingDeclarer implements Declarer {
     };
   }
 
+  /// Records [_file] in [_widgetFiles] when `testWidgets` declares this
+  /// test. In a worker with the default binding a file can't tell by the
+  /// binding whether it installs one, its declaring stack can.
+  void _recordWidgetTest() {
+    if (bindingType == null || _widgetFiles.contains(_file)) {
+      return;
+    }
+    if (StackTrace.current.toString().contains('package:flutter_test/src/widget_tester.dart')) {
+      _widgetFiles.add(_file);
+    }
+  }
+
   @override
   dynamic noSuchMethod(Invocation invocation) {
     final arguments = [...invocation.positionalArguments];
@@ -274,6 +327,7 @@ class _RecordingDeclarer implements Declarer {
     switch (invocation.memberName) {
       case #test:
         member = _declarer.test;
+        _recordWidgetTest();
       case #group:
         member = _declarer.group;
         // The group declares into a declarer of its own.
@@ -333,6 +387,10 @@ Future<void> _runWorker(
         if (!entry.metadata.testOn.evaluate(_platform)) {
           continue;
         }
+        final tags = entry.metadata.tags;
+        if (!_includeTags.evaluate(tags.contains) || _excludeTags.evaluate(tags.contains)) {
+          continue;
+        }
         // Each file declares its tests without its path, which leads the name.
         (testsOfFile[file ?? ''] ??= []).add(tests.length);
         tests.add((test: entry, groups: groups, name: '$file ${entry.name}'));
@@ -353,6 +411,7 @@ Future<void> _runWorker(
       _declaring = {..._filePaths, ..._otherBinding, ...?_declaring};
     }
     _otherBinding.clear();
+    _undeclarable.clear();
     _fileGroups.clear();
     _filePaths.clear();
     rootOf.clear();
@@ -380,6 +439,10 @@ Future<void> _runWorker(
   final setUpAllDone = <Group>{};
   final tearDownAlls = <({Test test, List<Group> groups})>[];
 
+  // A test that skipped itself while it ran, with markTestSkipped, which
+  // flutter test reports as skipped, not passed.
+  var skippedWhileRunning = false;
+
   Future<List<String>> runLiveTest(Test test, List<Group> groups, StringBuffer output) async {
     final liveTest = test.load(suite, groups: groups);
     final errors = <String>[];
@@ -388,6 +451,7 @@ Future<void> _runWorker(
     await liveTest.run();
     await liveTest.close();
     if (liveTest.state.result.isPassing) {
+      skippedWhileRunning = liveTest.state.result == Result.skipped;
       return const [];
     }
     return errors.isEmpty ? ['failed without error (${liveTest.state.result})'] : errors;
@@ -399,6 +463,10 @@ Future<void> _runWorker(
     return runZoned(() => runLiveTest(test, groups, output), zoneValues: {#test.runner.test_channel: hybridChannel});
   }
 
+  // What the coordinator knows about this worker's binding. A RESULT tells
+  // when it changed, as a test of a worker without one can install one.
+  var reportedBinding = bindingType?.call();
+
   void send(String type, Object payload) {
     stdout.writeln('$protocolPrefix$type ${jsonEncode(payload)}');
   }
@@ -409,7 +477,9 @@ Future<void> _runWorker(
         if (_locate) _describe(t.test, t.name) else {'name': t.name, 'timeoutMs': _timeoutMs(t.test)},
     ],
     'otherBinding': _otherBinding.toList(),
-    'binding': bindingType?.call(),
+    'undeclarable': _undeclarable,
+    'binding': reportedBinding,
+    if (bindingType != null) 'widgetFree': _widgetFree(),
   });
 
   await for (final line in stdin.transform(utf8.decoder).transform(const LineSplitter())) {
@@ -424,6 +494,7 @@ Future<void> _runWorker(
       send('READY', {
         'tests': [for (final t in tests) _describe(t.test, t.name)],
         'otherBinding': _otherBinding.toList(),
+        'undeclarable': _undeclarable,
       });
       continue;
     }
@@ -434,12 +505,27 @@ Future<void> _runWorker(
       send('READY', {
         'tests': [for (final t in tests) _describe(t.test, t.name)],
         'otherBinding': _otherBinding.toList(),
+        'undeclarable': _undeclarable,
       });
       continue;
     }
     if (!line.startsWith('RUN ')) {
       continue;
     }
+    var bindingWhileDeclaring = false;
+
+    // The binding when the file or this test installed one since the last
+    // report, so a worker that started without one stops taking files that
+    // need none.
+    Map<String, Object?> bindingChange() {
+      final binding = bindingType?.call();
+      if (binding == reportedBinding) {
+        return const {};
+      }
+      reportedBinding = binding;
+      return {'binding': binding, if (bindingWhileDeclaring) 'bindingWhileDeclaring': true};
+    }
+
     // `RUN <index>`, or `RUN <index> <position> <file>`: the test at that
     // position of the file, which the worker declares first if it has not.
     final parts = line.substring(4).split(' ');
@@ -451,14 +537,20 @@ Future<void> _runWorker(
       final isNewFile = !_filePaths.contains(file) && !_otherBinding.contains(file);
       if (isNewFile) {
         suite = await declareAlso({file});
+        bindingWhileDeclaring = bindingType?.call() != reportedBinding;
       }
       final ofFile = testsOfFile[file];
       if (ofFile == null || position >= ofFile.length) {
-        final reason = _otherBinding.contains(file) ? 'it needs another test binding' : 'it declared fewer tests';
+        final reason = switch (_undeclarable[file]) {
+          final String error => 'its main threw: $error',
+          null when _otherBinding.contains(file) => 'it needs another test binding',
+          null => 'it declared fewer tests',
+        };
         send('RESULT', {
           'index': index,
           'ms': 0,
           'errors': ['$file could not be declared in worker $pid: $reason'],
+          ...bindingChange(),
         });
         continue;
       }
@@ -466,7 +558,7 @@ Future<void> _runWorker(
     }
     final (:test, :groups, name: _) = tests[local];
     if (test.metadata.skip) {
-      send('RESULT', {'index': index, 'ms': 0, 'errors': const <String>[], 'skipped': true});
+      send('RESULT', {'index': index, 'ms': 0, 'errors': const <String>[], 'skipped': true, ...bindingChange()});
       continue;
     }
     final output = StringBuffer();
@@ -490,6 +582,7 @@ Future<void> _runWorker(
         tearDownAlls.add((test: tearDownAll, groups: groups.sublist(0, i + 1)));
       }
     }
+    skippedWhileRunning = false;
     if (errors.isEmpty) {
       errors.addAll(await runLive(test, groups, output));
     }
@@ -505,7 +598,9 @@ Future<void> _runWorker(
       'setUpAllMs': setUpAllWatch.elapsedMilliseconds,
       if (_tearingDown.contains(_fileOf(groups))) 'tearsDown': true,
       'errors': errors,
+      if (errors.isEmpty && skippedWhileRunning) 'skipped': true,
       if (errors.isNotEmpty || _profiling) 'output': output.toString(),
+      ...bindingChange(),
     });
   }
 
@@ -515,6 +610,12 @@ Future<void> _runWorker(
   send('BYE', const {});
   exit(0);
 }
+
+/// The declared files without a `testWidgets`, see [_widgetFiles].
+List<String> _widgetFree() => [
+  for (final file in _filePaths)
+    if (!_widgetFiles.contains(file)) file,
+];
 
 /// The [name] of [test] and where its file declares it.
 ///

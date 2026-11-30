@@ -1,0 +1,6 @@
+# A .pubignore replaces .gitignore for pub, so it repeats it.
+.dart_tool/
+build/
+
+# The benchmark runs from a checkout, with gigabytes of apps and results.
+benchmark/

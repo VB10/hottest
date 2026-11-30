@@ -10,7 +10,7 @@ packages:
     source: hosted
     version: "109.0.0"
   analyzer:
-    dependency: "direct main"
+    dependency: "direct dev"
     description:
       name: analyzer
       sha256: "6d377901d198536b648172974d9d4f277910502cad92193466869cac0ff34990"
@@ -149,10 +149,10 @@ packages:
     dependency: "direct main"
     description:
       name: hooks_runner
-      sha256: f9b924b204fd325d6945d5f92821ab3ac626e425c4aff1c6ffda48ba5e22c896
+      sha256: a21f2dd6c467b7eeda0f8fa0a88b67185763b647469d40e21c1d2ccf44a09dd0
       url: "https://pub.dev"
     source: hosted
-    version: "1.6.4"
+    version: "2.0.0"
   http_multi_server:
     dependency: transitive
     description:

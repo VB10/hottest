@@ -1,5 +1,6 @@
-import 'package:hottest/src/retained_initializers.dart';
 import 'package:test/test.dart';
+
+import '../tool/analysis_helper.dart';
 
 const _before = '''
 const topConst = 1;
@@ -64,5 +65,10 @@ void main() {
 
   test('without the previous content every initializer may have changed', () {
     expect(changedInitializers(before: null, after: 'final a = 1;\nconst b = 2;'), ['a']);
+  });
+
+  test('tells whether a file parses', () {
+    expect(parses(_before), isTrue);
+    expect(parses('final a = ;'), isFalse);
   });
 }

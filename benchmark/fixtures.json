@@ -4,7 +4,11 @@
     "path": "packages/flutter",
     "edit": "lib/src/foundation/constants.dart",
     "watch": "test/widgets/text_test.dart",
-    "gold_cache": true
+    "gold_cache": true,
+    "exclude": [
+      "test/cupertino/popup_surface_test.dart",
+      "test/material/icons_test.dart"
+    ]
   },
   "fluent_ui": {
     "url": "https://github.com/bdlukaa/fluent_ui",
@@ -65,12 +69,6 @@
     "edit": "lib/src/constants.dart",
     "build_runner": true
   },
-  "ubuntu_bootstrap": {
-    "url": "https://github.com/canonical/ubuntu-desktop-provision",
-    "sha": "b3906fe7bea0fc1d4f47f4dd61b8c2c522fc4542",
-    "path": "apps/ubuntu_bootstrap",
-    "edit": "lib/ubuntu_bootstrap.dart"
-  },
   "super_editor": {
     "url": "https://github.com/Flutter-Bounty-Hunters/super_editor",
     "sha": "eb49564fd84deb2aa76f5b4484134e80228817ce",
@@ -96,5 +94,46 @@
     "sha": "74a95c3725633311ca669e189ce70b971c89a8c2",
     "path": ".",
     "edit": "lib/fl_chart.dart"
+  },
+  "lotti": {
+    "url": "https://github.com/matthiasn/lotti",
+    "sha": "f2218ea93bae09d4c79080db3abd27542aedf8c9",
+    "path": ".",
+    "flutter": "3.47.9",
+    "args": [
+      "--exclude-tags=eval-live"
+    ],
+    "requires": {
+      "macos": {
+        "/opt/homebrew/bin/mpv": "brew install mpv"
+      }
+    }
+  },
+  "plezy": {
+    "url": "https://github.com/edde746/plezy",
+    "sha": "b3d4e66da12e340c8653c777f85aef5bb777ad97",
+    "path": ".",
+    "flutter": "3.47.1"
+  },
+  "wger": {
+    "url": "https://github.com/wger-project/flutter",
+    "sha": "6fc01581fbafce0d3333935ed817c64595863421",
+    "path": "."
+  },
+  "mhabit": {
+    "url": "https://github.com/FriesI23/mhabit",
+    "sha": "d54493c59eceae4aca8f9f585a41c2189c910aa9",
+    "path": ".",
+    "flutter": "3.47.9",
+    "setup": [
+      "[ -e .flutter/bin/flutter ] || { rmdir .flutter 2>/dev/null; ln -sfn \"$(cd \"$(dirname \"$(command -v flutter)\")/..\" && pwd)\" .flutter; }",
+      "[ \"$(uname)\" != Linux ] || pkg-config --exists gtk+-3.0 x11 xi || { sudo apt-get update -y && sudo apt-get install -y pkg-config libgtk-3-dev libx11-dev libxi-dev; }"
+    ]
+  },
+  "zulip": {
+    "url": "https://github.com/zulip/zulip-flutter",
+    "sha": "c0bbf7621cd2ecd56e042f1af72e968fc5d5b39f",
+    "path": ".",
+    "flutter": "a29b620b741a1f1a5a0e371c87a59d06f4984865"
   }
 }

@@ -6,7 +6,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
-import 'package:hottest/src/shared_test_variables.dart';
+import 'package:hottest/src/analysis.dart';
 import 'package:hottest/src/test_report.dart';
 
 abstract interface class Progress {
@@ -16,6 +16,9 @@ abstract interface class Progress {
 
   /// [worker] started the test [name] of [file].
   void started(int worker, String file, String name);
+
+  /// [worker] does [what] with [file], which is no test.
+  void busy(int worker, String file, String what);
 
   /// [expected] is what earlier runs took, zero when unknown.
   void finished(
@@ -93,6 +96,9 @@ String summaryLine({
   ].join('  ');
 }
 
+/// A test name in quotes, to tell it from the text around it.
+String quoteTestName(String name) => '"$name"';
+
 /// One character per test: `.` passed, `F` failed, `s` skipped.
 ///
 /// A test that runs longer than [slowAfter] gets a line, and another one
@@ -116,8 +122,11 @@ class DotProgress implements Progress {
   void queued(int pool, int count, Duration expected, int workers) {}
 
   @override
-  void started(int worker, String file, String name) {
-    _running[worker] = (file: file, name: name, since: now(), lines: 0);
+  void started(int worker, String file, String name) => busy(worker, file, quoteTestName(name));
+
+  @override
+  void busy(int worker, String file, String what) {
+    _running[worker] = (file: file, name: what, since: now(), lines: 0);
     _timer ??= Timer.periodic(const Duration(seconds: 1), (_) => reportSlow());
   }
 
@@ -204,9 +213,12 @@ class LiveProgress implements Progress {
   final Map<int, int> _labels = {};
 
   @override
-  void started(int worker, String file, String name) {
+  void started(int worker, String file, String name) => busy(worker, file, quoteTestName(name));
+
+  @override
+  void busy(int worker, String file, String what) {
     final label = _labels.putIfAbsent(worker, () => _labels.length + 1);
-    state.running[label] = RunningTest(file: file, name: name, since: DateTime.now());
+    state.running[label] = RunningTest(file: file, name: what, since: DateTime.now());
   }
 
   @override
@@ -223,7 +235,7 @@ class LiveProgress implements Progress {
     state.finish(outcome);
     state.pools[pool]?.finish(took: took, expected: expected);
     if (outcome == TestOutcome.failed) {
-      message('$_red✗$_reset $_dim$file$_reset $name $_dim(${formatDuration(took)})$_reset');
+      message('$_red✗$_reset $_dim$file$_reset ${quoteTestName(name)} $_dim(${formatDuration(took)})$_reset');
     }
   }
 
