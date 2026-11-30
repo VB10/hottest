@@ -29,15 +29,15 @@ That is what you get when you tune `flutter test` to your machine, and more than
 
 | App | M5 Max (N = 18), warm | M5 Max (N = 18), cold | M1 Max (N = 10), warm | M1 Max (N = 10), cold |
 | --- | ---: | ---: | ---: | ---: |
-| [lotti](https://github.com/matthiasn/lotti) | | | 3032 s → **207 s** · **14.7×** | 3418 s → 2242 s · 1.5× |
-| [plezy](https://github.com/edde746/plezy) | | | 177 s → **47 s** · **3.8×** | 216 s → 150 s · 1.4× |
-| [zulip](https://github.com/zulip/zulip-flutter) | | | 45 s → **18 s** · **2.5×** | 56 s → 31 s · 1.8× |
-| [mhabit](https://github.com/FriesI23/mhabit) | | | 91 s → **35 s** · **2.6×** | 110 s → 89 s · 1.2× |
-| [wger](https://github.com/wger-project/flutter) | | | 56 s → **17 s** · **3.2×** | 72 s → 34 s · 2.2× |
-| **All but lotti** | | | **3.2×** | 1.5× |
+| [lotti](https://github.com/matthiasn/lotti) | 1529 s → **112 s** · **13.6×** | 1752 s → 1504 s · 1.2× | 3032 s → **207 s** · **14.7×** | 3418 s → 2242 s · 1.5× |
+| [plezy](https://github.com/edde746/plezy) | 106 s → **38 s** · **2.8×** | 125 s → 116 s · 1.1× | 177 s → **47 s** · **3.8×** | 216 s → 150 s · 1.4× |
+| [zulip](https://github.com/zulip/zulip-flutter) | 29 s → **13 s** · **2.2×** | 37 s → 23 s · 1.6× | 45 s → **18 s** · **2.5×** | 56 s → 31 s · 1.8× |
+| [mhabit](https://github.com/FriesI23/mhabit) | 54 s → **19 s** · **2.9×** | 68 s → 58 s · 1.2× | 91 s → **35 s** · **2.6×** | 110 s → 89 s · 1.2× |
+| [wger](https://github.com/wger-project/flutter) | to come | 43 s → 19 s · 2.2× | 56 s → **17 s** · **3.2×** | 72 s → 34 s · 2.2× |
+| **All but lotti** | to come | 1.3× | **3.2×** | 1.5× |
 
-The M1 Max numbers are the median of 2 runs, lotti 1 run, all with hottest `48268b6`.
-The M5 Max numbers are still to come.
+Both are the median of 2 runs, lotti 1 run, all with hottest `48268b6`.
+wger warm on the M5 Max is still to come: the Mac slept during one of its runs, see [benchmark/](benchmark/README.md).
 
 ### With each runner's default, on a developer machine
 
