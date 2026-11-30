@@ -4,8 +4,8 @@ import 'dart:io';
 /// returns its exit code.
 ///
 /// Compiling hottest from source takes seconds on every start, a kernel
-/// snapshot starts in a few hundred milliseconds, a [native] executable in a
-/// few. It is compiled again when a source of hottest or [packages] changed.
+/// snapshot starts in a few hundred milliseconds. It is compiled again when
+/// a source of hottest or [packages] changed.
 Future<int> runHottestSnapshot({
   required String dart,
   required String hottestRoot,
@@ -13,7 +13,6 @@ Future<int> runHottestSnapshot({
   required File snapshot,
   required List<String> args,
   Map<String, String> environment = const {},
-  bool native = false,
 }) async {
   final stamp = File('${snapshot.path}.stamp');
   final fingerprint = _fingerprintOf(hottestRoot, packages);
@@ -24,7 +23,7 @@ Future<int> runHottestSnapshot({
     final partial = '${snapshot.path}.$pid';
     final compile = await Process.run(dart, [
       'compile',
-      if (native) 'exe' else 'kernel',
+      'kernel',
       '--packages=$packages',
       '$hottestRoot/bin/hottest.dart',
       '-o',
@@ -40,18 +39,10 @@ Future<int> runHottestSnapshot({
     stamp.writeAsStringSync(fingerprint);
   }
   final process = await Process.start(
-    native ? snapshot.path : dart,
-    [
-      if (!native) ...['--packages=$packages', snapshot.path],
-      ...args,
-    ],
+    dart,
+    ['--packages=$packages', snapshot.path, ...args],
     mode: ProcessStartMode.inheritStdio,
-    environment: {
-      'HOTTEST_ROOT': hottestRoot,
-      // A native executable is no Dart VM that knows its SDK.
-      'HOTTEST_DART_SDK': File(dart).parent.parent.path,
-      ...environment,
-    },
+    environment: {'HOTTEST_ROOT': hottestRoot, ...environment},
   );
   return process.exitCode;
 }

@@ -31,19 +31,16 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:math';
 
+import 'package:hottest/src/analysis.dart';
 import 'package:hottest/src/arguments.dart';
 import 'package:hottest/src/coverage.dart';
 import 'package:hottest/src/cpu_profile.dart';
-import 'package:hottest/src/dart_version.dart';
 import 'package:hottest/src/file_scheduler.dart';
 import 'package:hottest/src/flutter_reset.dart';
 import 'package:hottest/src/native_assets.dart';
 import 'package:hottest/src/package_kernels.dart';
 import 'package:hottest/src/processors.dart';
 import 'package:hottest/src/progress.dart';
-import 'package:hottest/src/retained_initializers.dart';
-import 'package:hottest/src/shared_test_variables.dart';
-import 'package:hottest/src/snapshot.dart';
 import 'package:hottest/src/static_state.dart';
 import 'package:hottest/src/test_config.dart';
 import 'package:hottest/src/test_on.dart';
@@ -206,10 +203,6 @@ Future<void> main(List<String> args) async {
       return;
     }
     _args = args;
-    final relaunched = await _relaunchOnNewerDart(_Sdk.locate(options.sdk), args);
-    if (relaunched != null) {
-      exit(relaunched);
-    }
     if (options.watch) {
       await _watch(options);
       return;
@@ -245,12 +238,13 @@ Future<void> _fillPackageKernelsInBackground() async {
   // A detached process keeps the stdout of this one, so `hottest | tee`
   // would wait for it. Its own goes to a log instead.
   final log = File('$_outDir/cache_packages.log').absolute.path;
-  await Process.start(
-    '/bin/sh',
-    ['-c', 'exec "\$@" </dev/null >"$log" 2>&1', 'sh', executable, ...arguments],
-    mode: ProcessStartMode.detached,
-    environment: {'HOTTEST_RELAUNCHED': 'true'},
-  );
+  await Process.start('/bin/sh', [
+    '-c',
+    'exec "\$@" </dev/null >"$log" 2>&1',
+    'sh',
+    executable,
+    ...arguments,
+  ], mode: ProcessStartMode.detached);
 }
 
 Future<void> _fillPackageKernelsAfter(int parent, _Options options) async {
@@ -266,59 +260,6 @@ Future<void> _fillPackageKernelsAfter(int parent, _Options options) async {
     sdk,
     options,
   )?.fill(sdk, options, entry: File('$_outDir/entry.dart'), sources: sources.readAsLinesSync());
-}
-
-/// Runs hottest again on the project's Dart when it is newer than the one
-/// running now, and returns its exit code, or null to run here.
-///
-/// The analyzer that reads the tests and globals then knows every feature of
-/// the project's language. Pub resolves hottest once per Dart version, so
-/// each gets the newest analyzer it supports. An older Dart needs no
-/// relaunch, a newer analyzer reads its code as well.
-Future<int?> _relaunchOnNewerDart(_Sdk sdk, List<String> args) async {
-  if (Platform.environment.containsKey('HOTTEST_RELAUNCHED')) {
-    return null;
-  }
-  final version = File('${sdk.dartSdk}/version').readAsStringSync().trim();
-  if (!isNewerDart(version, Platform.version)) {
-    return null;
-  }
-  final dart = '${sdk.dartSdk}/bin/dart';
-  final home = Platform.environment['HOME'] ?? Directory.systemTemp.path;
-  // One per checkout of hottest, each resolves its own sources.
-  final checkout = hottestRoot.hashCode.toRadixString(16);
-  final cache = Directory('$home/.cache/hottest/dart-$version-$checkout')..createSync(recursive: true);
-  final packages = File('${cache.path}/.dart_tool/package_config.json');
-  final pubspec = File('$hottestRoot/pubspec.yaml');
-  final resolved = packages.existsSync() && packages.lastModifiedSync().isAfter(pubspec.lastModifiedSync());
-  if (!resolved) {
-    stderr.writeln('Resolving hottest for Dart $version');
-    File('${cache.path}/pubspec.yaml').writeAsStringSync('''
-name: hottest_on_dart
-publish_to: none
-environment:
-  sdk: ^$version
-dependencies:
-  hottest:
-    path: ${jsonEncode(hottestRoot)}
-''');
-    var pubGet = await Process.run(dart, ['pub', 'get', '--offline'], workingDirectory: cache.path);
-    if (pubGet.exitCode != 0) {
-      pubGet = await Process.run(dart, ['pub', 'get'], workingDirectory: cache.path);
-    }
-    if (pubGet.exitCode != 0) {
-      throw _UsageException('Could not resolve hottest for Dart $version:\n${pubGet.stderr}');
-    }
-  }
-  return runHottestSnapshot(
-    dart: dart,
-    hottestRoot: hottestRoot,
-    packages: packages.path,
-    snapshot: File('${cache.path}/hottest'),
-    args: args,
-    environment: {'HOTTEST_RELAUNCHED': 'true'},
-    native: true,
-  );
 }
 
 /// The Flutter root that `flutter --version --machine` reports.
@@ -462,6 +403,8 @@ Future<int> _runOnce(_Options options) async {
     stderr.writeln('No test files to run, test files end with _test.dart.');
     return 1;
   }
+  // The analyzer reads the tests while they compile.
+  unawaited(_sharedSetUpsFor(sdk).read([for (final file in testFiles) file.substring('test/'.length)]));
   await _writeEntry(testFiles, sdk: sdk);
   final dill = File('$_outDir/entry${options.dillSuffix}.dill');
   final fingerprintFile = File('${dill.path}.fingerprint');
@@ -545,7 +488,7 @@ Future<int> _runOnce(_Options options) async {
   if (options.checkStaticState) {
     phase = Stopwatch()..start();
     _reportStaticState(await pool.staticStateChanges(), verbose: options.verbose);
-    _reportSharedTestVariables(testFiles);
+    await _reportSharedTestVariables(sdk, testFiles);
     phases['static state check'] = phase.elapsedMilliseconds;
   }
   final coveragePath = options.coveragePath;
@@ -672,6 +615,9 @@ Future<({String? filter, bool restart})> _watchSession(
 
   var phase = Stopwatch()..start();
   final testFiles = _testFiles(options);
+  // Started now, it answers on the first save.
+  final analysis = _analysisFor(sdk)..warmUp();
+  unawaited(_sharedSetUpsFor(sdk).read([for (final file in testFiles) file.substring('test/'.length)]));
   final (:compiler, :entry, :broken) = await _compileTestFiles(sdk, dill, options, testFiles);
   stdout.writeln('compiled in ${phase.elapsedMilliseconds}ms');
   // shortcut: a broken file stays out until the watcher restarts.
@@ -765,11 +711,16 @@ Future<({String? filter, bool restart})> _watchSession(
           for (final path in paths)
             if (File(path).existsSync()) path: File(path).readAsStringSync(),
         };
-        final retained = [
-          for (final MapEntry(key: path, value: content) in contents.entries)
-            for (final name in changedInitializers(before: compiled[path], after: content))
-              '${path.split('/').last} $name',
-        ];
+        final retained = <String>[];
+        // Files the analyzer can't read, which may hide a changed initializer.
+        final unread = <String>[];
+        for (final MapEntry(key: path, value: content) in contents.entries) {
+          final (:changed, :parses) = await analysis.changedInitializers(before: compiled[path], after: content);
+          retained.addAll([for (final name in changed) '${path.split('/').last} $name']);
+          if (parses != true) {
+            unread.add(path.split('/').last);
+          }
+        }
         if (retained.isNotEmpty) {
           stdout.writeln('${retained.join(', ')} changed its initializer, restarting workers.');
           restartWorkers();
@@ -779,6 +730,13 @@ Future<({String? filter, bool restart})> _watchSession(
         final delta = await compiler.recompile(entry, files);
         if (delta == null) {
           stdout.writeln('compile failed, fix the error and save again');
+          return;
+        }
+        if (unread.isNotEmpty) {
+          final by = analysis.analyzer ?? 'No analyzer';
+          stdout.writeln("$by can't read ${unread.join(', ')}, restarting workers in case an initializer changed.");
+          compiler.reject();
+          restartWorkers();
           return;
         }
         final compileMs = stopwatch.elapsedMilliseconds;
@@ -988,8 +946,18 @@ void _reportStaticState(List<StaticChange> changes, {required bool verbose}) {
 }
 
 /// Lists what the tests of [testFiles] share through closure variables.
-void _reportSharedTestVariables(List<String> testFiles) {
-  final findings = testFiles.expand(_sharedTestVariablesOf).toList();
+Future<void> _reportSharedTestVariables(_Sdk sdk, List<String> testFiles) async {
+  final analysis = _analysisFor(sdk);
+  final (:found, :unread) = await analysis.sharedTestVariables(testFiles);
+  final problem = analysis.problem;
+  if (problem != null) {
+    stderr.writeln('Skipped the shared test variable check, there is no analyzer to read the tests:\n$problem');
+    return;
+  }
+  for (final MapEntry(key: path, value: why) in unread.entries) {
+    stderr.writeln('Skipped the shared test variable check of $path: $why');
+  }
+  final findings = found;
   if (findings.isEmpty) {
     stdout.writeln('Shared test variables: none.');
     return;
@@ -1000,9 +968,108 @@ void _reportSharedTestVariables(List<String> testFiles) {
   }
 }
 
-SharedSetUp? _sharedSetUpOf(String path) {
-  final file = File(path);
-  return file.existsSync() ? findSharedSetUp(file.readAsStringSync(), path: path) : null;
+/// The analyzer of the project, see [Analysis].
+Analysis _analysisFor(_Sdk sdk) {
+  return _analysis ??= Analysis(
+    dart: '${sdk.dartSdk}/bin/dart${Platform.isWindows ? '.exe' : ''}',
+    dartVersion: File('${sdk.dartSdk}/version').readAsStringSync().trim(),
+    packageConfig: _packageConfigPath,
+    helperSource: File('$hottestRoot/tool/analysis_helper.dart').readAsStringSync(),
+    cacheDirectory: '$_cacheRoot/analysis',
+  );
+}
+
+Analysis? _analysis;
+
+_SharedSetUps _sharedSetUpsFor(_Sdk sdk) => _sharedSetUps ??= _SharedSetUps(_analysisFor(sdk));
+_SharedSetUps? _sharedSetUps;
+
+/// Which test files share what `main()` sets up once, see
+/// [Analysis.sharedSetUps], kept by the content of each file in
+/// `build/hottest`, so a run only reads the files that changed.
+class _SharedSetUps {
+  _SharedSetUps(this._analysis) {
+    try {
+      final json = jsonDecode(_file.readAsStringSync()) as Map<String, Object?>;
+      if (json['analysis'] == _analysis.id) {
+        for (final MapEntry(key: file, value: known) in (json['files']! as Map<String, Object?>).entries) {
+          final entry = known! as Map<String, Object?>;
+          final line = entry['line'] as int?;
+          _known[file] = (
+            hash: entry['hash']! as String,
+            setUp: line == null
+                ? null
+                : SharedSetUp(path: 'test/$file', line: line, description: entry['description']! as String),
+          );
+        }
+      }
+    } on Object {
+      // Read again.
+    }
+  }
+
+  static File get _file => File('$_outDir/shared_set_ups.json');
+
+  final Analysis _analysis;
+  final _known = <String, ({String hash, SharedSetUp? setUp})>{};
+  var _reading = Future<void>.value();
+  var _reportedProblem = false;
+
+  /// What [files] below `test/` share, for those that share something.
+  Future<List<SharedSetUp>> of(List<String> files) async {
+    await read(files);
+    final problem = _analysis.problem;
+    if (problem != null && !_reportedProblem) {
+      _reportedProblem = true;
+      stderr.writeln(
+        'hottest found no analyzer to read the tests with, so it splits every file across the workers:\n$problem',
+      );
+    }
+    return [
+      for (final file in files)
+        if (_known[file]?.setUp case final setUp?) setUp,
+    ];
+  }
+
+  /// Reads the files of [files] that changed since they were last read, one
+  /// call after the other.
+  Future<void> read(List<String> files) => _reading = _reading.then((_) => _read(files));
+
+  Future<void> _read(List<String> files) async {
+    final stale = <String, String>{
+      for (final file in files)
+        if (_hashOfTestFile(file) case final hash? when _known[file]?.hash != hash) file: hash,
+    };
+    if (stale.isEmpty) {
+      return;
+    }
+    final answers = await _analysis.sharedSetUps([for (final file in stale.keys) 'test/$file']);
+    if (_analysis.problem != null) {
+      // Not kept, a later run with an analyzer reads them.
+      return;
+    }
+    for (final MapEntry(key: file, value: hash) in stale.entries) {
+      _known[file] = (hash: hash, setUp: answers['test/$file']);
+    }
+    try {
+      _file
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync(
+          jsonEncode({
+            'analysis': _analysis.id,
+            'files': {
+              for (final MapEntry(key: file, value: known) in _known.entries)
+                file: {
+                  'hash': known.hash,
+                  if (known.setUp case final setUp?) ...{'line': setUp.line, 'description': setUp.description},
+                },
+            },
+          }),
+        );
+    } on FileSystemException {
+      // Read again next time.
+    }
+  }
 }
 
 /// Where [file] below `test/` takes down what its tests share.
@@ -1020,15 +1087,6 @@ void _reportSharedSetUps(List<SharedSetUp> sharedSetUps, {required bool verbose}
   final shown = sharedSetUps.take(verbose ? sharedSetUps.length : 5).toList();
   final warning = sharedSetUpWarning(shown, more: sharedSetUps.length - shown.length, color: isInteractiveTerminal());
   stdout.writeln('\n$warning');
-}
-
-List<SharedTestVariable> _sharedTestVariablesOf(String path) {
-  try {
-    return findSharedTestVariables(File(path).readAsStringSync(), path: path);
-  } on FormatException catch (e) {
-    stderr.writeln('Skipped the shared test variable check of $path: ${e.message}');
-    return const [];
-  }
 }
 
 /// Says that [file] runs in one worker because [test] relies on [reliesOn],
@@ -3433,10 +3491,10 @@ class _WorkerPool {
       return worker;
     }
 
-    final sharedSetUps = [
+    final sharedSetUps = await _sharedSetUpsFor(_sdk).of([
       for (final file in files)
-        if (byFile[file]!.length > 1) ?_sharedSetUpOf('test/$file'),
-    ];
+        if (byFile[file]!.length > 1) file,
+    ]);
     final scheduler = FileScheduler(
       {for (final file in files) file: byFile[file]!},
       expectedMs: expectedMs,

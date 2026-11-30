@@ -207,6 +207,9 @@ A warm worker runs many files, so a test can see what an earlier file left in a 
 
 A first run has no history of which files need a worker of their own, which is part of why a cold run gains less.
 
+To find what tests share, hottest reads the test files with the analyzer your project already has, any version from 5 on, so it knows the language your project uses.
+A project without one gets an analyzer of its own once, which hottest fetches with `dart pub get`.
+
 hottest supports `flutter_test_config.dart`, golden files, `@TestOn`, `@Timeout`, `@Skip`, `@Tags`, `dart_test.yaml`, pub workspaces, several custom test bindings, and macOS, Linux and Windows.
 
 ---

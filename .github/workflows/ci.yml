@@ -43,7 +43,8 @@ jobs:
         working-directory: hottest
         run: |
           dart pub get
-          dart test
+          # The analyzer versions the helper compiles with are the same on every OS.
+          dart test ${{ matrix.os != 'ubuntu-latest' && '--exclude-tags=analyzer-versions' || '' }}
 
       - name: Run a Flutter app's tests
         run: |

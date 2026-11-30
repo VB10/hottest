@@ -6,7 +6,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
-import 'package:hottest/src/shared_test_variables.dart';
+import 'package:hottest/src/analysis.dart';
 import 'package:hottest/src/test_report.dart';
 
 abstract interface class Progress {
