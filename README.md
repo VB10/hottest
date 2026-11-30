@@ -28,7 +28,7 @@ A run counts only when every test passed, and both runners ran the same tests wi
 
 | App | Tests | M5 Max, warm | M5 Max, cold | M1 Max, warm | M1 Max, cold |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| [lotti](https://github.com/matthiasn/lotti) | 49,761 | 1473 s → **126 s** · **11.7×** | | | |
+| [lotti](https://github.com/matthiasn/lotti) | 49,761 | 1473 s → **126 s** · **11.7×** | | 3094 s → **247 s** · **12.5×** | 3499 s → 2209 s · 1.6× |
 | [plezy](https://github.com/edde746/plezy) | 8,511 | 122 s → **48 s** · **2.6×** | 140 s → 116 s · 1.2× | 237 s → **47 s** · **5.1×** | 266 s → 162 s · 1.6× |
 | [zulip](https://github.com/zulip/zulip-flutter) | 3,925 | 29 s → **11 s** · **2.7×** | 37 s → 23 s · 1.6× | 53 s → **17 s** · **3.1×** | 64 s → 34 s · 1.9× |
 | [mhabit](https://github.com/FriesI23/mhabit) | 2,669 | 60 s → **17 s** · **3.6×** | 72 s → 55 s · 1.3× | 115 s → **32 s** · **3.6×** | 132 s → 87 s · 1.5× |
@@ -36,7 +36,7 @@ A run counts only when every test passed, and both runners ran the same tests wi
 | **All but lotti** | | **3.0×** | 1.4× | **4.4×** | 1.8× |
 
 The M5 Max numbers are the median of 2 runs, the M1 Max numbers 1 run.
-lotti on the M1 Max and cold on the M5 Max are still to come.
+lotti cold on the M5 Max is still to come.
 
 The gain is largest on a rerun, when hottest has nothing to compile and runs the tests on warm workers.
 A cold run still compiles everything, so it gains less.
@@ -159,7 +159,7 @@ Until then, try it on your suite, and open an issue with your numbers or ideas.
 <summary><strong>How it was measured</strong></summary>
 
 - **Machines:** Apple M5 Max (18 logical CPUs, 64 GiB, macOS 26.5), Apple M1 Max (10 logical CPUs, 32 GiB), Blacksmith `blacksmith-16vcpu-ubuntu-2404` and `blacksmith-4vcpu-ubuntu-2404`, GitHub Actions `ubuntu-latest`.
-- **hottest:** commit `7390b4e`, and `3964555` for mhabit on CI, after a fix that stopped Linux from rebuilding mhabit's native library on every run.
+- **hottest:** commit `7390b4e`, `1811d4b` for lotti on the M1 Max, and `3964555` for mhabit on CI, after a fix that stopped Linux from rebuilding mhabit's native library on every run.
 - **Apps and Flutter versions:** lotti `f2218ea` on 3.47.9 (with `--exclude-tags=eval-live`, as its CI), plezy `b3d4e66` on 3.47.1, zulip `c0bbf76` on its pinned Flutter commit `a29b620`, mhabit `d54493c` on 3.47.9, wger `6fc0158` on 3.50.1.
   [puro2](https://puro2.phntm.xyz) installs each version.
 - **Parallelism:** the default of each runner. `flutter test` runs half the logical CPUs at once, hottest 3 workers per 4.
