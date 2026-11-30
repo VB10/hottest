@@ -133,7 +133,7 @@ hottest --watch --name="checkout"    # only the tests that match
 hottest test/widgets test/a_test.dart
 ```
 
-**With pub:** `dart pub global activate hottest` works too, once hottest is on pub.dev.
+**With pub:** `dart pub global activate hottest` works on every platform Dart runs on, also those without a release, like Windows on Arm, once hottest is on pub.dev.
 Every start then boots a Dart VM first, about 0.15 s: a CI job won't notice, you will on every run in a terminal.
 
 **From a checkout**, to work on hottest: link its launcher, which compiles hottest to a native executable in `~/.cache/hottest` and again after every change.

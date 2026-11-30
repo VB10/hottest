@@ -4,6 +4,7 @@
 /// system, which may be another version.
 library;
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:code_assets/code_assets.dart';
@@ -75,32 +76,35 @@ Future<bool> buildNativeAssets({
   if (result.isFailure) {
     throw StateError('A build hook failed: ${result.asFailure.failure}\n$output');
   }
-  final target = Target.fromArchitectureAndOS(Architecture.current, os);
-  final assets = KernelAssets([
+  final windows = os == OS.windows;
+  final paths = <String, List<String>>{
     for (final encoded in result.success.encodedAssets)
-      if (encoded.isCodeAsset) ?_kernelAsset(CodeAsset.fromEncoded(encoded), target),
-  ]);
+      if (encoded.isCodeAsset)
+        if (CodeAsset.fromEncoded(encoded) case final asset)
+          if (_pathOf(asset, windows: windows) case final path?) asset.id: path,
+  };
   nativeAssetsFile.parent.createSync(recursive: true);
-  nativeAssetsFile.writeAsStringSync(assets.toNativeAssetsFile());
+  nativeAssetsFile.writeAsStringSync(
+    const JsonEncoder.withIndent('  ').convert({
+      'format-version': [1, 0, 0],
+      'native-assets': {if (paths.isNotEmpty) '${os.name}_${Architecture.current.name}': paths},
+    }),
+  );
   return true;
 }
 
-KernelAsset? _kernelAsset(CodeAsset asset, Target target) {
-  final KernelAssetPath path;
-  switch (asset.linkMode) {
-    case DynamicLoadingBundled():
-      path = KernelAssetAbsolutePath(asset.file!);
-    case DynamicLoadingSystem(:final uri):
-      path = KernelAssetSystemPath(uri);
-    case LookupInProcess():
-      path = KernelAssetInProcess();
-    case LookupInExecutable():
-      path = KernelAssetInExecutable();
-    default:
-      // Static linking needs a linker, which JIT has not.
-      return null;
-  }
-  return KernelAsset(id: asset.id, target: target, path: path);
+/// Where the VM finds [asset], in the `native_assets.yaml` format of the
+/// Dart SDK's `pkg/vm/lib/native_assets/`, which hooks_runner wrote up to
+/// version 2.
+List<String>? _pathOf(CodeAsset asset, {required bool windows}) {
+  return switch (asset.linkMode) {
+    DynamicLoadingBundled() => ['absolute', asset.file!.toFilePath(windows: windows)],
+    DynamicLoadingSystem(:final uri) => ['system', uri.toFilePath(windows: windows)],
+    LookupInProcess() => ['process'],
+    LookupInExecutable() => ['executable'],
+    // Static linking needs a linker, which JIT has not.
+    _ => null,
+  };
 }
 
 /// Keeps hottest's builds of the hooks in `.dart_tool/hottest/hooks_runner/`,

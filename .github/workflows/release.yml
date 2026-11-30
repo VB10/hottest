@@ -1,10 +1,15 @@
 name: Release
 
-# Builds hottest as a native executable for every platform, and publishes
-# them with install.sh and install.ps1 as a GitHub release.
+# Builds hottest as a native executable for every platform, publishes them
+# with install.sh and install.ps1 as a GitHub release, and the package to
+# pub.dev, for `dart pub global activate hottest` on any other platform.
 #
 # Push a tag like v0.2.0, the version in pubspec.yaml, to release. Run it by
 # hand to build and test the executables without a release.
+#
+# pub.dev takes the package from here once it has been published by hand
+# and the package's admin page allows automated publishing from GitHub
+# Actions for this repository, with the tag pattern v{{version}}.
 
 on:
   push:
@@ -93,6 +98,30 @@ jobs:
           sha256sum hottest-* install.sh install.ps1 > SHA256SUMS
           cat SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "$GITHUB_REF_NAME" ./*
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      # pub.dev trusts the OIDC token of this workflow instead of a secret.
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: stable
+      - name: Publish to pub.dev
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          # The first version is published by hand.
+          if curl -fsS -o /dev/null "https://pub.dev/api/packages/hottest/versions/$version"; then
+            echo "hottest $version is on pub.dev already"
+            exit 0
+          fi
+          dart pub get
+          dart pub publish --force
 
   # Installs the release the way the README says, on every platform.
   install:
