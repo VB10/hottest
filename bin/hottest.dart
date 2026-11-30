@@ -2960,7 +2960,9 @@ class _Pools {
     _history.markOtherBinding(otherBinding);
     if (bindingFree != null) {
       await startingBindingFree;
-      final moved = first.moveTo(bindingFree, _bindingFreeFiles(first));
+      final candidates = _bindingFreeFiles(first);
+      final viaConfig = await _filesOfBindingConfigs(candidates);
+      final moved = first.moveTo(bindingFree, candidates.difference(viaConfig));
       if (first.declarations.isEmpty) {
         await first.exit();
       }
@@ -3034,6 +3036,78 @@ class _Pools {
       return const {};
     }
     return {...first.widgetFree}.difference(_history.declaresBinding);
+  }
+
+  /// Of [files], the ones whose `flutter_test_config.dart` installs a test
+  /// binding before their tests declare, like lotti's does for all its files:
+  /// they get a binding while they declare, like with the default one, and
+  /// in a worker without one each would cost a fresh worker.
+  ///
+  /// A first run knows none of them. It declares up to two files of each
+  /// config alone in a fresh worker without a binding, and when both get
+  /// one, the config installs it. What it found is kept by the content of
+  /// the config, so the next runs don't ask again.
+  Future<Set<String>> _filesOfBindingConfigs(Set<String> files) async {
+    final byConfig = <String, List<String>>{};
+    for (final file in files) {
+      final config = _configOf('test/$file');
+      if (config != null) {
+        (byConfig[config] ??= []).add(file);
+      }
+    }
+    if (byConfig.isEmpty) {
+      return const {};
+    }
+    final cacheFile = File('$_outDir/binding_configs.json');
+    Map<String, Object?> cache;
+    try {
+      cache = (jsonDecode(cacheFile.readAsStringSync()) as Map).cast<String, Object?>();
+    } on Object {
+      cache = {};
+    }
+    String hashOf(String config) => File(config).readAsStringSync().hashCode.toRadixString(16);
+    final installs = <String>{};
+    await _limited(_options.workers, [
+      for (final MapEntry(key: config, value: configFiles) in byConfig.entries)
+        () async {
+          final hash = hashOf(config);
+          final known = cache[config];
+          if (known is Map && known['hash'] == hash) {
+            if (known['installs'] == true) {
+              installs.add(config);
+            }
+            return;
+          }
+          var probed = 0;
+          var withBinding = 0;
+          for (final file in configFiles.take(2)) {
+            final worker = await _Worker.start(_nextGroupId++, _sdk, _dill, _options, {file});
+            try {
+              final declared = await worker.ready;
+              probed++;
+              if (declared.binding != null) {
+                withBinding++;
+                _history.markDeclaresBinding(file);
+              }
+            } on Object {
+              // A file that does not declare tells nothing about its config.
+            } finally {
+              await worker.exit();
+            }
+          }
+          final doesInstall = probed > 0 && withBinding == probed;
+          if (doesInstall) {
+            installs.add(config);
+          }
+          cache[config] = {'hash': hash, 'installs': doesInstall};
+        },
+    ]);
+    try {
+      cacheFile.writeAsStringSync(jsonEncode(cache));
+    } on FileSystemException {
+      // Asks again next time.
+    }
+    return {for (final config in installs) ...byConfig[config]!};
   }
 
   /// Declares each of [files], which want another binding than the default
