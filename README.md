@@ -62,7 +62,7 @@ A cold run still compiles everything, so it gains less.
 
 `flutter test` time → `hottest` time.
 
-- **Cached**: a fresh clone that restored the caches of both runners, a CI job with a cache.
+- **Cached**: a fresh clone that restored the caches of both runners, a CI job with a cache, see [On CI, with a cache](#on-ci-with-a-cache).
 - **Cold**: no cache, a CI job without one.
 
 | App | Blacksmith 16 vCPU, cached | Blacksmith 16 vCPU, cold | Blacksmith 4 vCPU, cached | Blacksmith 4 vCPU, cold | GitHub Actions, cached | GitHub Actions, cold |
@@ -127,7 +127,7 @@ dart pub get
 ln -s "$PWD/bin/hottest" ~/.local/bin/hottest
 ```
 
-### On CI
+### On CI, with a cache
 
 Without a cache, every CI job is a cold run: hottest compiles the whole suite and doesn't know which tests take longest.
 Keep `~/.cache/hottest` between jobs and a job starts where the last one stopped.
