@@ -69,6 +69,7 @@ Without them those tests fail, and the package has no valid sample on that machi
   See [Skia Gold](#skia-gold).
 - **Interleaved.** Each round runs both runners, the order flips every round, so thermal and cache drift hits both alike.
 - **Nothing in the background.** Before each run the script waits until no `flutter_tester`, `frontend_server`, `flutter_tools` or hottest process is left, also the package kernels hottest compiles after it exited.
+- **An awake machine.** On macOS the benchmark keeps the Mac awake with `caffeinate`. A Mac with its lid closed sleeps anyway and runs only in short wakes, so after every sample the benchmark reads the power log, `pmset -g log`. A sample during which the Mac slept runs again, up to three times, and the results keep it under `slept_trials`.
 - **A fresh hottest cache.** `XDG_CACHE_HOME` points into the results folder, so `~/.cache/hottest` of the machine is never read.
 - **Medians**, with min, max and every sample in the results.
 

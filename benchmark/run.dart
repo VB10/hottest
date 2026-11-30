@@ -95,6 +95,12 @@ Future<void> _main(List<String> arguments) async {
   if (ci) {
     _env['CI'] = 'true';
   }
+  // A Mac that sleeps measures nothing. caffeinate keeps it from idle and
+  // display sleep, not from sleep with the lid closed, which _sleepsDuring
+  // catches.
+  if (Platform.isMacOS) {
+    await Process.start('caffeinate', ['-dimsu', '-w', '$pid'], mode: ProcessStartMode.detached);
+  }
 
   final results = <String, dynamic>{
     'started_utc': DateTime.now().toUtc().toIso8601String(),
@@ -324,15 +330,23 @@ Future<Map<String, dynamic>> _compare(
   required bool sameTests,
 }) async {
   final rows = {'official': <_Run>[], 'hottest': <_Run>[]};
+  final slept = {'official': <_Run>[], 'hottest': <_Run>[]};
   for (var round = 0; round < runs; round++) {
     final order = round.isEven ? ['official', 'hottest'] : ['hottest', 'official'];
     for (final runner in order) {
       await prepare?.call();
-      final run = await _run(name, scenario, runner == 'official' ? official : hottest, root);
+      var run = await _run(name, scenario, runner == 'official' ? official : hottest, root);
+      // A run the machine slept through measured the sleep, it runs again.
+      for (var retry = 0; run.sleeps.isNotEmpty && retry < 3; retry++) {
+        stdout.writeln('$name $scenario $runner: the machine slept during the run, it runs again: ${run.sleeps.first}');
+        slept[runner]!.add(run);
+        await prepare?.call();
+        run = await _run(name, scenario, runner == 'official' ? official : hottest, root);
+      }
       // Only a green run counts: every test passed or skipped, exit code 0.
       run.valid = sameTests && run.exitCode == 0 && run.counts?['failed'] == 0 && _sameCounts(run.counts, expected);
       // A run that waited on Skia Gold measured its rate limit, see gold_cache.dart.
-      if ((run.goldMisses ?? 0) > 0) {
+      if ((run.goldMisses ?? 0) > 0 || run.sleeps.isNotEmpty) {
         run.valid = false;
       }
       rows[runner]!.add(run);
@@ -348,6 +362,7 @@ Future<Map<String, dynamic>> _compare(
         ..._stats(value.map((run) => run.seconds).toList()),
         'all_valid': value.every((run) => run.valid),
         'trials': [for (final run in value) run.toJson()],
+        if (slept[key]!.isNotEmpty) 'slept_trials': [for (final run in slept[key]!) run.toJson()],
       },
   };
 }
@@ -430,6 +445,7 @@ Future<_Run> _run(String name, String scenario, List<String> command, String roo
   final runner = command.first == _hottest ? 'hottest' : 'official';
   final logFile = File('${_logDir.path}/${(++_logIndex).toString().padLeft(3, '0')}-$name-$scenario-$runner.log');
   final goldMisses = _gold?.misses;
+  final started = DateTime.now();
   final stopwatch = Stopwatch()..start();
   final process = await Process.start(
     command.first,
@@ -452,15 +468,41 @@ Future<_Run> _run(String name, String scenario, List<String> command, String roo
   stopwatch.stop();
   killer.cancel();
   logFile.writeAsStringSync('\$ ${command.join(' ')}\n$output');
-  final run = _Run(
-    command,
-    stopwatch.elapsedMicroseconds / 1e6,
-    exitCode,
-    _counts(runner, output.toString()),
-    logFile.path,
-  )..goldMisses = goldMisses == null ? null : _gold!.misses - goldMisses;
+  final run =
+      _Run(command, stopwatch.elapsedMicroseconds / 1e6, exitCode, _counts(runner, output.toString()), logFile.path)
+        ..goldMisses = goldMisses == null ? null : _gold!.misses - goldMisses
+        ..sleeps = await _sleepsDuring(started, DateTime.now());
   stdout.writeln('$name $scenario $runner ${run.seconds.toStringAsFixed(3)}s exit=$exitCode ${run.counts}');
   return run;
+}
+
+/// The sleep and wake events of the Mac from [start] to [end], from its power
+/// log, like `10:22:37 Sleep Entering Sleep state due to 'Dark Wake Thermal
+/// Emergency'`.
+///
+/// A Mac with its lid closed sleeps despite caffeinate and runs only in short
+/// wakes, and the time of a run then includes the sleep. The Stopwatch keeps
+/// counting through it, so only the log tells.
+Future<List<String>> _sleepsDuring(DateTime start, DateTime end) async {
+  if (!Platform.isMacOS) {
+    return const [];
+  }
+  final ProcessResult result;
+  try {
+    result = await Process.run('pmset', ['-g', 'log']);
+  } on ProcessException {
+    return const [];
+  }
+  final event = RegExp(r'^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d) ([+-]\d{4}) +(Sleep|DarkWake|Wake)\s+(.*)$');
+  // The log has whole seconds.
+  final from = start.subtract(const Duration(seconds: 1));
+  return [
+    for (final line in const LineSplitter().convert(result.stdout as String))
+      if (event.firstMatch(line) case final match?)
+        if (DateTime.parse('${match[1]}T${match[2]}${match[3]}') case final time
+            when time.isAfter(from) && !time.isAfter(end))
+          '${match[2]} ${match[4]} ${match[5]!.trim()}',
+  ];
 }
 
 Map<String, int>? _counts(String runner, String output) {
@@ -770,6 +812,10 @@ class _Run {
   final String log;
   bool valid = true;
 
+  /// Sleep and wake events of the machine during the run, see
+  /// [_sleepsDuring].
+  List<String> sleeps = const [];
+
   /// Requests the Skia Gold stand-in did not know and sent to Gold, which
   /// waited on its rate limit.
   int? goldMisses;
@@ -780,6 +826,7 @@ class _Run {
     'counts': counts,
     'valid': valid,
     'gold_cache_misses': ?goldMisses,
+    if (sleeps.isNotEmpty) 'sleeps': sleeps,
     'log': log,
   };
 }
