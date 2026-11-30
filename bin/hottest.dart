@@ -1023,10 +1023,7 @@ void _reportOrdered(String file, String test, String? reliesOn, {required bool i
 /// What happened to a flaky test, only what the run saw: the tests it ran
 /// after, and that it passed alone.
 String _flakyStatement(List<String> names, _Result result) {
-  String label(int index) {
-    final (file, name) = _split(names[index]);
-    return 'test/$file "$name"';
-  }
+  String label(int index) => _testLabel(names[index]);
 
   final after = result.after;
   if (after == null) {
@@ -1049,9 +1046,9 @@ String _flakyStatement(List<String> names, _Result result) {
 void _report(List<String> names, Map<int, _Result> results) {
   for (final MapEntry(key: index, value: result) in results.entries) {
     final header = switch (result.outcome) {
-      TestOutcome.failed => '✗ ${names[index]}',
+      TestOutcome.failed => '✗ ${_testLabel(names[index])}',
       TestOutcome.flaky =>
-        '⚠ flaky: ${names[index]}\n'
+        '⚠ flaky: ${_testLabel(names[index])}\n'
             '${_flakyStatement(names, result).split('\n').map((line) => '  $line').join('\n')}',
       TestOutcome.passed || TestOutcome.skipped => null,
     };
@@ -2403,6 +2400,13 @@ class _FrontendServer {
 }
 
 /// The file and the rest of a test's name, which starts with the file.
+/// A test as hottest prints it, its name quoted to tell it from the text
+/// around it: `test/a_test.dart "group test"`.
+String _testLabel(String fullName) {
+  final (file, name) = _split(fullName);
+  return 'test/$file "$name"';
+}
+
 (String, String) _split(String name) {
   final space = name.indexOf(' ');
   return space < 0 ? (name, '') : (name.substring(0, space), name.substring(space + 1));
@@ -3725,7 +3729,7 @@ class _WorkerPool {
       for (final file in clashing)
         () async {
           final (worker: fresh, :run) = await _spawnFor(file, names);
-          progress.started(fresh.id, file, 'rerun in a worker of its own, for its test binding');
+          progress.busy(fresh.id, file, 'rerun in a worker of its own, for its test binding');
           try {
             for (final index in [...byFile[file]!]..sort()) {
               if (!fresh.isIdle) {
@@ -3769,7 +3773,7 @@ class _WorkerPool {
         bool inOrder = false,
       }) async {
         final (worker: fresh, :run) = await _spawnFor(file, names);
-        progress.started(fresh.id, file, label);
+        progress.busy(fresh.id, file, label);
         final stillFailing = {...failedInFile};
         for (final i in tests) {
           final retry = await run(i);

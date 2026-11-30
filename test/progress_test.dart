@@ -165,8 +165,8 @@ void main() {
     await done;
 
     expect(lines.join().trim().split('\n'), [
-      '⏳ still running after 31.0s: a_test.dart hangs (worker 3)',
-      '⏳ still running after 1m01s: a_test.dart hangs (worker 3)',
+      '⏳ still running after 31.0s: a_test.dart "hangs" (worker 3)',
+      '⏳ still running after 1m01s: a_test.dart "hangs" (worker 3)',
       '.',
     ]);
   });
