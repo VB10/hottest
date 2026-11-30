@@ -1020,25 +1020,21 @@ void _reportOrdered(String file, String test, String? reliesOn, {required bool i
     ..writeln('  Let each test set up what it needs, in setUp or in the test, to run its tests in parallel again.');
 }
 
-/// What happened to a flaky test, only what the run saw: the tests it ran
+/// What happened to a flaky test, only what the run saw: the test it ran
 /// after, and that it passed alone.
 String _flakyStatement(List<String> names, _Result result) {
-  String label(int index) => _testLabel(names[index]);
-
   final after = result.after;
   if (after == null) {
     return 'It failed as the first test of a shared worker, and passed alone in a fresh worker.\n'
         'It may be flaky.';
   }
-  final other = result.afterOtherFile;
-  final others = result.ranAfter == 1 ? '1 other test' : '${result.ranAfter} other tests';
-  return [
-    'It failed in a shared worker after $others, and passed alone in a fresh worker.',
-    'The test before it: ${label(after)}.',
-    if (other != null && other != after) 'The last test of another file before it: ${label(other)}.',
-    if (other == null) 'Only tests of its own file ran before it there.',
-    'It may depend on state an earlier test left behind, or be flaky itself.',
-  ].join('\n');
+  final more = switch (result.ranAfter - 1) {
+    <= 0 => '',
+    1 => ' and 1 other test',
+    final n => ' and $n other tests',
+  };
+  return 'It failed in a shared worker after ${_testLabel(names[after])}$more, and passed alone in a fresh worker.\n'
+      'It may depend on state an earlier test left behind, or be flaky itself.';
 }
 
 /// Prints the output and errors of failed and flaky tests, flaky ones as
@@ -2455,7 +2451,6 @@ class _Result {
     this.output, {
     this.isolationDependent = false,
     this.after,
-    this.afterOtherFile,
     this.ranAfter = 0,
     this.skipped = false,
     this.setUpAllMs = 0,
@@ -2500,9 +2495,6 @@ class _Result {
   /// null when it ran first there, and how many tests ran there before it.
   final int? after;
   final int ranAfter;
-
-  /// The last test of another file that ran before it in that worker.
-  final int? afterOtherFile;
 
   /// Failed without the tests its file declares before it, passed after
   /// them, which `dart test` and `flutter test` always run first.
@@ -3401,12 +3393,11 @@ class _WorkerPool {
       return results;
     }
     final results = <int, _Result>{};
-    // Per worker the test that ran last, the last one of the file before
-    // its file, and how many ran, to name what a test failed after.
+    // Per worker the test that ran last and how many ran, to name what a
+    // test failed after.
     final lastIn = <int, int>{};
-    final lastOfFileBefore = <int, int>{};
     final countIn = <int, int>{};
-    final ranAfter = <int, ({int? test, int? otherFile, int count})>{};
+    final ranAfter = <int, ({int? test, int count})>{};
     // Files a worker reported to take down after their last test, in this
     // run or the one before.
     final tearingDown = {
@@ -3632,17 +3623,8 @@ class _WorkerPool {
             return _Result(limit.inMilliseconds, [_hungMessage(limit)], worker.log);
           }, sharedLimit: isOwn ? null : _sharedLimit(_history.timings[names[index]]));
           results[index] = result;
-          final last = lastIn[worker.id];
-          final lastIsOtherFile = last != null && _split(names[last]).$1 != file;
-          ranAfter[index] = (
-            test: last,
-            otherFile: lastIsOtherFile ? last : lastOfFileBefore[worker.id],
-            count: countIn[worker.id] ?? 0,
-          );
+          ranAfter[index] = (test: lastIn[worker.id], count: countIn[worker.id] ?? 0);
           if (!result.skipped) {
-            if (lastIsOtherFile) {
-              lastOfFileBefore[worker.id] = last;
-            }
             lastIn[worker.id] = index;
             countIn[worker.id] = (countIn[worker.id] ?? 0) + 1;
           }
@@ -3807,7 +3789,6 @@ class _WorkerPool {
               shared.output,
               isolationDependent: true,
               after: ranAfter[i]?.test,
-              afterOtherFile: ranAfter[i]?.otherFile,
               ranAfter: ranAfter[i]?.count ?? 0,
               worker: shared.worker,
               at: shared.at,
