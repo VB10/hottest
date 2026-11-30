@@ -129,17 +129,64 @@ ln -s "$PWD/bin/hottest" ~/.local/bin/hottest
 
 ### On CI
 
-Cache `~/.cache/hottest`, so a new job starts with the kernel, the package kernels and the recorded test timings of the last one:
+Without a cache, every CI job is a cold run: hottest compiles the whole suite and doesn't know which tests take longest.
+Keep `~/.cache/hottest` between jobs and a job starts where the last one stopped.
+It holds:
+
+- **The kernel** of the last compile, one per checkout path, SDK, `--dart-define`s and `pubspec.lock`. The next job compiles only the files that changed.
+- **The kernel of each package**, so a job after a dependency change still compiles only the project and the changed packages.
+- **The test timings**, so the longest files start first and the workers get the same amount of work.
+
+What hottest learned about files that need a worker of their own stays in `build/hottest` and isn't cached, so a CI job learns it again.
+
+hottest prunes the cache itself. It keeps the 4 newest kernels and at most 4 GB of package kernels, the least recently used go first.
+
+On GitHub Actions:
 
 ```yaml
-- uses: actions/cache@v4
-  with:
-    path: ~/.cache/hottest
-    key: hottest-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
-    restore-keys: hottest-${{ runner.os }}-
-- run: dart pub global activate hottest
-- run: hottest --file-reporter=junit:build/reports/tests.xml
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version-file: pubspec.yaml  # reads environment: flutter:
+          cache: true                       # the Flutter SDK and the pub cache
+      - run: flutter pub get
+      - run: dart pub global activate hottest
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/hottest
+          key: hottest-${{ runner.os }}-${{ hashFiles('**/pubspec.lock') }}-${{ github.run_id }}
+          restore-keys: |
+            hottest-${{ runner.os }}-${{ hashFiles('**/pubspec.lock') }}-
+            hottest-${{ runner.os }}-
+
+      - run: hottest --file-reporter=junit:build/reports/tests.xml
+
+      - uses: actions/cache/save@v4
+        if: always() && github.ref == 'refs/heads/main'
+        with:
+          path: ~/.cache/hottest
+          key: hottest-${{ runner.os }}-${{ hashFiles('**/pubspec.lock') }}-${{ github.run_id }}
 ```
+
+Why it looks like this:
+
+- **A new key per run.** A GitHub cache entry can't be overwritten, so a fixed key keeps the first run's timings forever.
+  `github.run_id` in the key saves a fresh entry, and `restore-keys` finds the newest one.
+- **Restore and save are separate steps.** `actions/cache` saves only when the job succeeds, and a failing run has the newest timings too. `if: always()` saves them anyway.
+- **Save only on the default branch.** Pull requests can restore the caches of the default branch, so they start from the kernel of `main` and compile only what they changed.
+  An entry per pull request run would fill the 10 GB a repository gets and push out the other caches, the pub cache among them.
+- **The lockfile in the key.** A job restores a kernel of the same dependencies first. After a dependency change it falls back to the newest entry, whose package kernels still fit the packages that didn't change.
+- **With `--total-shards`,** add the shard to the keys, like `hottest-${{ runner.os }}-shard${{ matrix.shard }}-…`.
+  The shards of a run would otherwise save under the same key, and only the first one gets saved, with the timings of its own tests only.
+
+The kernel names the test files by their absolute path, as `flutter test` does.
+GitHub's runners check out to the same path on every job, so it stays valid. The timings are kept with the kernel. A runner that checks out to a new path each time gets only the package kernels.
+When `XDG_CACHE_HOME` is set, the cache is in `$XDG_CACHE_HOME/hottest` instead, and that is the path to cache.
 
 The CI flags are those of `flutter test` and `dart test`: `--total-shards`, `--shard-index`, `--test-randomize-ordering-seed`, `--file-reporter=json:<path>`, `--file-reporter=junit:<path>`, `--coverage`, `--dart-define`, `--flutter-command="puro flutter"`.
 `hottest --help` lists them all.
