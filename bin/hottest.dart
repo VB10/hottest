@@ -668,12 +668,52 @@ Future<int> _runOnce(_Options options) async {
 Future<void> _watch(_Options options) async {
   final input = stdin.transform(utf8.decoder).transform(const LineSplitter()).asBroadcastStream();
   var filter = options.name;
+  final dill = _watchDill();
   while (true) {
-    final session = await _watchSession(options, input, filter);
+    final session = await _watchSession(options, input, filter, dill);
     filter = session.filter;
     if (!session.restart) {
+      if (dill.path != '$_outDir/watch.dill') {
+        for (final file in dill.parent.listSync().whereType<File>()) {
+          if (file.path.startsWith(dill.path)) {
+            try {
+              file.deleteSync();
+            } on FileSystemException {
+              // A worker still maps it, the next session of this pid reuses it.
+            }
+          }
+        }
+      }
       exit(0);
     }
+  }
+}
+
+/// The changes hot reloaded into the workers of this watch session, in
+/// order: copies of the deltas, as the compiler writes the next one to the
+/// same file. A worker that starts later, like a fresh one for a test that
+/// failed, starts from the kernel of the session and reloads these first, so
+/// it runs the code as it is now.
+final _hotReloads = <String>[];
+
+/// Locks this process holds while it runs, see [_watchDill].
+final _heldLocks = <RandomAccessFile>[];
+
+/// The kernel of this watch session: `watch.dill`, which a session in this
+/// project starts from again, or a kernel of its own while another session
+/// has that one.
+///
+/// Two sessions compiling to one file would load each other's kernels, and
+/// on Windows the second can't write a file the first one's workers map.
+File _watchDill() {
+  final lock = File('$_outDir/watch.lock');
+  try {
+    lock.parent.createSync(recursive: true);
+    // Released when this process ends, also when it is killed.
+    _heldLocks.add(lock.openSync(mode: FileMode.append)..lockSync());
+    return File('$_outDir/watch.dill');
+  } on FileSystemException {
+    return File('$_outDir/watch-$pid.dill');
   }
 }
 
@@ -681,10 +721,22 @@ Future<({String? filter, bool restart})> _watchSession(
   _Options options,
   Stream<String> input,
   String? initialFilter,
+  File dill,
 ) async {
+  // The session compiles its kernel anew, with every change so far.
+  _hotReloads.clear();
+  for (final file in dill.parent.existsSync() ? dill.parent.listSync().whereType<File>() : const <File>[]) {
+    if (file.path.startsWith('${dill.path}.reload-')) {
+      try {
+        file.deleteSync();
+      } on FileSystemException {
+        // Mapped by a worker that is still exiting, overwritten later.
+      }
+    }
+  }
   final sdk = _Sdk.locate(options.sdk);
   final packages = _PackageConfig.load();
-  final dill = File('$_outDir/watch.dill');
+
   await _buildNativeAssets(sdk);
   if (await _ensureTestAssets(sdk)) {
     stdout.writeln('bundled assets');
@@ -827,6 +879,9 @@ Future<({String? filter, bool restart})> _watchSession(
           return;
         }
         compiler.accept();
+        final copy = File('${dill.path}.reload-${_hotReloads.length}.dill');
+        File(delta).copySync(copy.path);
+        _hotReloads.add(copy.path);
         compiled.addAll(contents);
         final redeclared = await pool.redeclare();
         if (redeclared == null) {
@@ -4387,6 +4442,9 @@ class _Worker {
         if (redeclared != null) {
           _redeclared = null;
           redeclared.complete(declared);
+        } else if (!_ready.isCompleted && _hotReloads.isNotEmpty && !_reloading) {
+          _reloading = true;
+          unawaited(_catchUp(List.of(_hotReloads)));
         } else if (!_ready.isCompleted) {
           _isReady = true;
           binding = declared.binding;
@@ -4483,6 +4541,27 @@ class _Worker {
       forceCompile: true,
       libraryFilters: ['package:$package/'],
     );
+  }
+
+  /// Whether the worker reloads the changes of the watch session before it
+  /// is ready, see [_hotReloads].
+  bool _reloading = false;
+
+  /// Reloads [reloads] and declares the tests again, which then make it
+  /// ready.
+  Future<void> _catchUp(List<String> reloads) async {
+    try {
+      for (final delta in reloads) {
+        if (!await reload(delta)) {
+          throw StateError('worker $id could not reload $delta');
+        }
+      }
+      _process.stdin.writeln('REDECLARE');
+    } on Object catch (error, stack) {
+      if (!_ready.isCompleted) {
+        _ready.completeError(error, stack);
+      }
+    }
   }
 
   Future<_Declared> redeclare() {
