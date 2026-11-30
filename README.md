@@ -17,7 +17,7 @@ Your tests stay as they are.
 Five open-source Flutter apps, from 2,200 to 49,761 tests, each on the Flutter version it pins.
 Each runner runs once with the same parallelism, and once with its own default.
 A run counts only when every test passed, and both runners ran the same tests with the same result, compared test by test.
-[benchmark/](benchmark/README.md) has the scripts, the rules, and every sample.
+[benchmark/](benchmark/README.md) has the scripts and the rules to run it yourself.
 
 - **Warm**: nothing changed since the last run, the rerun before a commit.
 - **Cold**: the first run in a checkout, without `build/` and without hottest's caches.

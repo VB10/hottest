@@ -1,2 +1,3 @@
 .fixtures/
-results/*/xdg_cache/
+# Every run writes megabytes of logs here, they stay on the machine that ran it.
+results/
