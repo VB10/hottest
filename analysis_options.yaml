@@ -1,4 +1,9 @@
 include: package:lint/package.yaml
 
+analyzer:
+  exclude:
+    # What a hottest run on this repository writes.
+    - build/**
+
 formatter:
   page_width: 120

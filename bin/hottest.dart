@@ -225,9 +225,14 @@ Future<void> main(List<String> args) async {
     }
     _args = args;
     final sdk = _Sdk.locate(options.sdk);
-    // Dart 3.0 and older ship only the JIT snapshot of the compiler.
-    if (!File(sdk.frontendServer).existsSync()) {
-      throw _UsageException('hottest needs Dart 3.3 or Flutter 3.19 or newer, the SDK has no ${sdk.frontendServer}');
+    // Dart 3.0 and older ship only the JIT snapshot of the compiler, and
+    // what hottest writes into the project needs the language of 3.3.
+    final [major, minor, ...] = [...sdk.languageVersion.split('.').map(int.tryParse), null, null];
+    final isTooOld = major == null || minor == null || major < 3 || (major == 3 && minor < 3);
+    if (isTooOld || !File(sdk.frontendServer).existsSync()) {
+      throw _UsageException(
+        'hottest needs Dart 3.3 or Flutter 3.19 or newer, the SDK at ${sdk.dartSdk} is Dart ${sdk.languageVersion}.',
+      );
     }
     if (options.watch) {
       await _watch(options);
