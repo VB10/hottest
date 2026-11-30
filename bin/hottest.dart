@@ -35,6 +35,7 @@ import 'package:hottest/src/analysis.dart';
 import 'package:hottest/src/arguments.dart';
 import 'package:hottest/src/coverage.dart';
 import 'package:hottest/src/cpu_profile.dart';
+import 'package:hottest/src/embedded_sources.dart';
 import 'package:hottest/src/file_scheduler.dart';
 import 'package:hottest/src/flutter_reset.dart';
 import 'package:hottest/src/native_assets.dart';
@@ -109,15 +110,30 @@ final String _packageConfigPath = _findUp('.dart_tool/package_config.json');
 /// Where workers write their CPU samples, see [CpuProfiler].
 final String? _profileDir = Platform.environment['HOTTEST_PROFILE'];
 
-/// The sources of hottest, which a snapshot or native executable runs apart
-/// from, so its launcher says where they are. `dart pub global run` and
-/// `dart run` start a snapshot elsewhere, their package config knows them.
-final String hottestRoot =
+/// The checkout of hottest, which a snapshot or native executable runs apart
+/// from, so its launcher says where it is. `dart pub global run` and `dart
+/// run` start a snapshot elsewhere, their package config knows it. A native
+/// executable from a release has none, see [_hottestSource].
+final String? _hottestRoot =
     Platform.environment['HOTTEST_ROOT'] ??
     switch (Isolate.resolvePackageUriSync(Uri.parse('package:hottest/'))) {
       final lib? => Directory.fromUri(lib).parent.path,
-      null => File.fromUri(Platform.script).parent.parent.path,
+      null => null,
     };
+
+/// A source that hottest writes into a project, by its [path] in the
+/// checkout: from the checkout when hottest runs from one, so a change takes
+/// effect right away, else the copy compiled into hottest.
+String _hottestSource(String path) {
+  final root = _hottestRoot;
+  if (root != null) {
+    final file = File('$root/$path');
+    if (file.existsSync()) {
+      return file.readAsStringSync();
+    }
+  }
+  return embeddedSources[path] ?? (throw StateError('$path is not embedded, see tool/embed_sources.dart'));
+}
 
 /// The lockfile, here or at the root of a pub workspace.
 final String _lockfilePath = _findUp('pubspec.lock');
@@ -184,6 +200,7 @@ SDK, by default the one pub get ran with
   --flutter-command=<command>   --dart-command=<command>, like "puro flutter"
 
   -h, --help                    Print this.
+      --version                 Print the version of hottest.
 ''';
 
 Future<void> main(List<String> args) async {
@@ -195,6 +212,10 @@ Future<void> main(List<String> args) async {
     final options = _Options.parse(args);
     if (options.help) {
       stdout.write(_usage);
+      return;
+    }
+    if (options.version) {
+      stdout.writeln('hottest $hottestVersion');
       return;
     }
     final fillAfter = options.fillPackageKernelsAfter;
@@ -279,6 +300,53 @@ String _dartSdkOfCommand(String argument, List<String> command) {
   return File(_runSdk(argument, command, [probe.path])).parent.parent.path;
 }
 
+/// The Dart SDK a Dart package runs on: the one of the VM that runs
+/// hottest. A native executable is no Dart VM, its launcher says which SDK,
+/// and without one, as from a release, it is the `dart` on the PATH.
+String _dartSdkOfHottest() {
+  final fromLauncher = Platform.environment['HOTTEST_DART_SDK'];
+  if (fromLauncher != null) {
+    return fromLauncher;
+  }
+  final vm = File(Platform.resolvedExecutable).parent.parent.path;
+  if (_isDartSdk(vm)) {
+    return vm;
+  }
+  final dart = _onPath('dart');
+  if (dart == null) {
+    throw _UsageException('hottest needs a dart on the PATH to run the tests of a Dart package.');
+  }
+  // The dart of a Dart SDK, or the one of a Flutter SDK, which is a script
+  // next to its cache.
+  final bin = File(dart).resolveSymbolicLinksSync();
+  final candidates = [File(bin).parent.parent.path, '${File(bin).parent.path}/cache/dart-sdk'];
+  for (final candidate in candidates) {
+    if (_isDartSdk(candidate)) {
+      return candidate;
+    }
+  }
+  // A wrapper like puro's, which only running it resolves.
+  return _dartSdkOfCommand('The dart on the PATH', [dart]);
+}
+
+bool _isDartSdk(String path) =>
+    File('$path/version').existsSync() && File('$path/bin/snapshots/frontend_server_aot.dart.snapshot').existsSync();
+
+/// The path of [executable] on the PATH, null when it is not there.
+String? _onPath(String executable) {
+  final separator = Platform.isWindows ? ';' : ':';
+  final names = Platform.isWindows ? ['$executable.exe', '$executable.bat'] : [executable];
+  for (final directory in (Platform.environment['PATH'] ?? '').split(separator)) {
+    for (final name in names) {
+      final file = File('$directory${Platform.pathSeparator}$name');
+      if (directory.isNotEmpty && file.existsSync()) {
+        return file.path;
+      }
+    }
+  }
+  return null;
+}
+
 /// The stdout of [command] with [args], or a usage error.
 String _runSdk(String argument, List<String> command, List<String> args) {
   final ProcessResult result;
@@ -324,6 +392,7 @@ const _switches = {
   'verbose',
   'coverage',
   'help',
+  'version',
 };
 
 const _sdkFlags = ['flutter-sdk', 'flutter-binary', 'flutter-command', 'dart-sdk', 'dart-binary', 'dart-command'];
@@ -974,7 +1043,7 @@ Analysis _analysisFor(_Sdk sdk) {
     dart: '${sdk.dartSdk}/bin/dart${Platform.isWindows ? '.exe' : ''}',
     dartVersion: File('${sdk.dartSdk}/version').readAsStringSync().trim(),
     packageConfig: _packageConfigPath,
-    helperSource: File('$hottestRoot/tool/analysis_helper.dart').readAsStringSync(),
+    helperSource: _hottestSource('tool/analysis_helper.dart'),
     cacheDirectory: '$_cacheRoot/analysis',
   );
 }
@@ -1167,6 +1236,7 @@ class _Options {
     required this.sdk,
     this.fillPackageKernelsAfter,
     this.help = false,
+    this.version = false,
   });
 
   factory _Options.parse(List<String> arguments) {
@@ -1243,6 +1313,7 @@ class _Options {
         final pid => int.parse(pid),
       },
       help: args.flag('help'),
+      version: args.flag('version'),
     );
   }
 
@@ -1251,6 +1322,7 @@ class _Options {
   /// Internal: the pid of the run to fill the package kernels after.
   final int? fillPackageKernelsAfter;
   final bool help;
+  final bool version;
 
   /// `--dart-define` values, `NAME=value`, like flutter test takes them.
   final List<String> dartDefines;
@@ -1363,10 +1435,7 @@ class _Sdk {
       return sdk;
     }
     if (!isFlutterProject) {
-      // A native executable is no Dart VM, its launcher says which SDK.
-      return _Sdk.dart(
-        Platform.environment['HOTTEST_DART_SDK'] ?? File(Platform.resolvedExecutable).parent.parent.path,
-      );
+      return _Sdk.dart(_dartSdkOfHottest());
     }
     final flutterRoot = config['flutterRoot'] as String?;
     if (flutterRoot != null) {
@@ -1524,7 +1593,7 @@ Future<File> _writeEntry(List<String> testFiles, {required _Sdk sdk}) async {
   // The worker compiles with the project's packages, so the project needs no
   // dependency on this package.
   for (final name in const ['worker.dart', 'hybrid.dart']) {
-    final source = File('$hottestRoot/lib/src/$name').readAsStringSync();
+    final source = _hottestSource('lib/src/$name');
     _writeIfChanged(File('$_outDir/$name'), '$languageVersion\n$source');
   }
 

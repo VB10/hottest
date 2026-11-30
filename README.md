@@ -106,11 +106,25 @@ A new `git worktree` or a clone into another folder has no kernel of its own yet
 
 ## Try it
 
-Activate from this checkout with `dart pub global activate --source path .`, or use the pub.dev command below once the package is published.
+On macOS and Linux:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/passsy/hottest/main/install.sh | sh
+```
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/passsy/hottest/main/install.ps1 | iex
+```
+
+It installs hottest as a native executable from the latest release to `~/.hottest/bin`, checks it against the release's checksums, and adds it to your PATH.
+Run it again to update, `HOTTEST_VERSION=0.2.0` picks a version.
+The first release is still to come, until then install from a checkout, see below.
+
 The project you test needs no change to its `pubspec.yaml` or its tests.
 
 ```bash
-dart pub global activate hottest
 cd my_flutter_app
 
 hottest                              # run all tests in test/
@@ -119,8 +133,11 @@ hottest --watch --name="checkout"    # only the tests that match
 hottest test/widgets test/a_test.dart
 ```
 
-To start faster, link the native launcher from the checkout root.
-It caches the compiled executable in `~/.cache/hottest`.
+**With pub:** `dart pub global activate hottest` works too, once hottest is on pub.dev.
+Every start then boots a Dart VM first, about 0.15 s: a CI job won't notice, you will on every run in a terminal.
+
+**From a checkout**, to work on hottest: link its launcher, which compiles hottest to a native executable in `~/.cache/hottest` and again after every change.
+`dart pub global activate --source path .` compiles hottest from source on every start instead, about 5 s.
 
 ```bash
 dart pub get
