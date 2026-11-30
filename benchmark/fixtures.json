@@ -115,16 +115,6 @@
       }
     }
   },
-  "kelivo": {
-    "url": "https://github.com/Chevey339/kelivo",
-    "sha": "17311b7c41d5ef7234a458c141ba9d7903eee789",
-    "path": ".",
-    "flutter": "3.47.6",
-    "exclude": [
-      "test/core/services/backup/restore_business_lease_test.dart",
-      "test/core/services/model_spec/ollama_model_service_test.dart"
-    ]
-  },
   "plezy": {
     "url": "https://github.com/edde746/plezy",
     "sha": "b3d4e66da12e340c8653c777f85aef5bb777ad97",
@@ -135,33 +125,6 @@
     "url": "https://github.com/wger-project/flutter",
     "sha": "6fc01581fbafce0d3333935ed817c64595863421",
     "path": "."
-  },
-  "apidash": {
-    "url": "https://github.com/foss42/apidash",
-    "sha": "231839a1e186d00c10fb5880ea38dbbfc40c901b",
-    "path": ".",
-    "flutter": "3.44.9",
-    "exclude": [
-      "test/providers/collection_providers_test.dart",
-      "test/screens/home_page/editor_pane/details_card/request_pane/mqtt_help_overlays_test.dart",
-      "test/services/connection_manager_test.dart",
-      "test/providers/js_runtime_notifier_test.dart",
-      "test/widgets/button_save_download_test.dart",
-      "test/widgets/previewer_test.dart"
-    ]
-  },
-  "twake": {
-    "url": "https://github.com/linagora/twake-on-matrix",
-    "sha": "c73b56279529c7d1d21f498f29b9806904288025",
-    "path": ".",
-    "flutter": "3.47.8",
-    "build_runner": true,
-    "setup": [
-      "[ \"$(uname)\" != Linux ] || { rust=$(sed -n 's|.*\"rootUri\": \"file://\\([^\"]*/flutter_vodozemac-[^\"]*\\)\".*|\\1|p' .dart_tool/package_config.json | head -n 1)/rust && (cd \"$rust\" && cargo build) && cp -f \"$rust\"/target/debug/libvodozemac_bindings_dart.so vodozemac/debug/; }"
-    ],
-    "exclude": [
-      "test/data/drive/datasources_impl/drive_file_download_source_impl_test.dart"
-    ]
   },
   "mhabit": {
     "url": "https://github.com/FriesI23/mhabit",
