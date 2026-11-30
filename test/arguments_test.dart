@@ -3,7 +3,7 @@ import 'package:test/test.dart';
 
 const _spec = ArgumentSpec(
   options: {'name', 'tags', 'dart-define', 'workers'},
-  flags: {'watch', 'asserts', 'verbose', 'help'},
+  flags: {'watch', 'verbose', 'help'},
   repeatable: {'tags', 'dart-define'},
   splitCommas: {'tags'},
   aliases: {'tag': 'tags', 'concurrency': 'workers'},
@@ -57,10 +57,10 @@ void main() {
   });
 
   test('a flag turns off with --no-, the last one wins', () {
-    expect(_parse(['--no-asserts']).flag('asserts', orElse: true), isFalse);
+    expect(_parse(['--no-verbose']).flag('verbose', orElse: true), isFalse);
     expect(_parse(['--no-watch', '--watch']).flag('watch'), isTrue);
-    expect(_parse([]).flag('asserts', orElse: true), isTrue);
-    expect(_parse([]).wasParsed('asserts'), isFalse);
+    expect(_parse([]).flag('verbose', orElse: true), isTrue);
+    expect(_parse([]).wasParsed('verbose'), isFalse);
   });
 
   test('the rest are paths, and everything after --', () {

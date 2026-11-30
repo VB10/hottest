@@ -125,7 +125,7 @@ Arguments parseArguments(List<String> args, ArgumentSpec spec) {
       if (equals >= 0) {
         throw ArgumentException('--$given takes no value');
       }
-      // A flag named like no-asserts is a flag of its own, not a negation.
+      // A flag named no-<something> is a flag of its own, not a negation.
       if (isFlag) {
         flags[name] = true;
       } else {

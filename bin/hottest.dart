@@ -65,21 +65,21 @@ String _hungMessage(Duration limit) {
 /// Waits for [result] of a test with [timeoutMs], see [_Declaration], and
 /// calls [onHang] for the result when it blocks its worker past the grace.
 ///
-/// In a shared worker, [sharedLimit] ends it sooner: a test that hangs there
-/// mostly hangs on state earlier files left behind, and its fresh worker
-/// gets the whole timeout.
+/// [maxLimit] ends it sooner: in a shared worker, where a test that hangs
+/// mostly hangs on state earlier files left behind, and in the fresh worker
+/// that runs a failed test again, which gets more time, but not forever.
 Future<_Result> _untilHung(
   Future<_Result> result,
   int? timeoutMs,
   _Result Function(Duration limit) onHang, {
-  Duration? sharedLimit,
+  Duration? maxLimit,
 }) {
   Duration? limit;
   if (timeoutMs != null) {
     limit = Duration(milliseconds: timeoutMs) + _hardTimeoutGrace;
   }
-  if (sharedLimit != null && (limit == null || sharedLimit < limit)) {
-    limit = sharedLimit;
+  if (maxLimit != null && (limit == null || maxLimit < limit)) {
+    limit = maxLimit;
   }
   if (limit == null) {
     // Like flutter test, a test without a timeout may run forever.
@@ -94,6 +94,14 @@ Future<_Result> _untilHung(
 /// as long as it took before.
 Duration _sharedLimit(int? knownMs) {
   return Duration(milliseconds: max(30000, 4 * (knownMs ?? 0)));
+}
+
+/// How long a failed test with [knownMs] may take when it runs again in a
+/// fresh worker: 2 minutes, or ten times as long as it took before. A test
+/// without a timeout, like a `testWidgets`, would wait there forever on what
+/// never comes, and hold up the end of the run.
+Duration _rerunLimit(int? knownMs) {
+  return Duration(milliseconds: max(120000, 10 * (knownMs ?? 0)));
 }
 
 const _ignoreFile = 'test/static_state_ignore.txt';
@@ -163,7 +171,6 @@ Run
                                 by default. Widget tests keep Flutter's mock.
   --check-static-state          Report static state that tests leave behind.
   --dart-define=<KEY=value>     Like flutter test, repeatable.
-  --no-asserts                  Compile and run without asserts.
   --dart-flags=<flags>          Flags for the Dart VM of the workers.
   --force-compile               Compile even when no source changed.
 
@@ -372,7 +379,6 @@ const _switches = {
   'fresh-worker-per-test',
   'allow-network',
   'check-static-state',
-  'asserts',
   'force-compile',
   'verbose',
   'coverage',
@@ -1081,7 +1087,6 @@ void _report(List<String> names, Map<int, _Result> results) {
 class _Options {
   _Options({
     required this.workers,
-    required this.asserts,
     this.dartDefines = const [],
     required this.dartFlags,
     required this.name,
@@ -1143,7 +1148,6 @@ class _Options {
     ];
     return _Options(
       workers: int.tryParse(value('workers') ?? '') ?? defaultWorkers,
-      asserts: args.flag('asserts', orElse: true),
       dartDefines: args.all('dart-define'),
       dartFlags: value('dart-flags'),
       name: value('name'),
@@ -1185,7 +1189,6 @@ class _Options {
   }
 
   final int workers;
-  final bool asserts;
 
   /// Internal: the pid of the run to fill the package kernels after.
   final int? fillPackageKernelsAfter;
@@ -1248,7 +1251,7 @@ class _Options {
 
   String get dillSuffix {
     final defines = dartDefines.isEmpty ? '' : '_${dartDefines.join(',').hashCode.toRadixString(36)}';
-    return '${asserts ? '' : '_noasserts'}$defines';
+    return defines;
   }
 }
 
@@ -2241,7 +2244,7 @@ List<String> _compileFlags(_Sdk sdk, _Options options) {
     ],
     '-Ddart.vm.profile=false',
     '-Ddart.vm.product=false',
-    if (options.asserts) '--enable-asserts',
+    '--enable-asserts',
     for (final define in options.dartDefines) '-D$define',
   ];
 }
@@ -2811,9 +2814,9 @@ class _Pools {
   /// that run without one: no `testWidgets` declares a test of theirs, and
   /// they did not install a binding while they declared in an earlier run.
   ///
-  /// None when [first] does not know its binding: without asserts no worker
-  /// can tell that a file or a test installed one, and these files share the
-  /// workers with the default binding, as before.
+  /// None when [first] does not know its binding: then no worker can tell
+  /// that a file or a test installed one, and these files share the workers
+  /// with the default binding, as before.
   Set<String> _bindingFreeFiles(_WorkerPool first) {
     if (first.binding == null) {
       return const {};
@@ -3328,9 +3331,12 @@ class _WorkerPool {
     // By position in the file, as a file can declare two tests of one name.
     Future<_Result> run(int index) {
       final running = worker.runBatch([index], addresses: [_address(index)]).single;
-      return _untilHung(running, declarations[index].timeoutMs, (limit) {
-        return _Result(limit.inMilliseconds, [_hungMessage(limit)], worker.log);
-      });
+      return _untilHung(
+        running,
+        declarations[index].timeoutMs,
+        (limit) => _Result(limit.inMilliseconds, [_hungMessage(limit)], worker.log),
+        maxLimit: _rerunLimit(_history.timings[names[index]]),
+      );
     }
 
     return (worker: worker, run: run);
@@ -3616,7 +3622,7 @@ class _WorkerPool {
           final result = await _untilHung(pending[i], declarations[index].timeoutMs, (limit) {
             hung = true;
             return _Result(limit.inMilliseconds, [_hungMessage(limit)], worker.log);
-          }, sharedLimit: isOwn ? null : _sharedLimit(_history.timings[names[index]]));
+          }, maxLimit: isOwn ? null : _sharedLimit(_history.timings[names[index]]));
           results[index] = result;
           ranAfter[index] = (test: lastIn[worker.id], count: countIn[worker.id] ?? 0);
           if (!result.skipped) {
@@ -3742,6 +3748,8 @@ class _WorkerPool {
     if (failedByFile.isNotEmpty) {
       // Runs [tests] in a fresh worker and marks the failed ones that pass
       // in it. Returns the failed ones that did not pass.
+      // Files whose replay hung, so they replay no more.
+      final hung = <String>{};
       Future<Set<int>> replay(
         String file,
         Iterable<int> tests,
@@ -3755,6 +3763,8 @@ class _WorkerPool {
         for (final i in tests) {
           final retry = await run(i);
           if (!fresh.isIdle) {
+            // It hung, and would hang again in the replay in order.
+            hung.add(file);
             break;
           }
           if (!failedInFile.contains(i)) {
@@ -3805,7 +3815,7 @@ class _WorkerPool {
             // is quick to check, also in long files.
             final ordered = failedInFile.toList()..sort();
             final stillFailing = await replay(file, ordered, failedInFile, 'replay alone in a fresh worker');
-            if (stillFailing.isEmpty) {
+            if (stillFailing.isEmpty || hung.contains(file)) {
               return;
             }
             // Like flutter test: a fresh isolate that runs the file's tests in
@@ -4072,7 +4082,7 @@ class _Worker {
         [
           '--enable-vm-service=0',
           '--disable-service-auth-codes',
-          if (options.asserts) '--enable-asserts',
+          '--enable-asserts',
           ...?options.dartFlags?.split(' ').where((it) => it.isNotEmpty),
           '--packages=$_packageConfigPath',
           dill.path,
@@ -4094,7 +4104,7 @@ class _Worker {
         '--vm-service-port=0',
         '--disable-service-auth-codes',
         '--icu-data-file-path=${sdk.icu}',
-        if (options.asserts) '--enable-checked-mode',
+        '--enable-checked-mode',
         '--verify-entry-points',
         '--enable-software-rendering',
         '--skia-deterministic-rendering',
