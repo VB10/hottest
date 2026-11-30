@@ -3610,8 +3610,13 @@ class _WorkerPool {
     // never boots workers it has no tests for.
     // Counted when they start, so ramping up never passes the slots.
     var spawned = _workers.length;
+    // Workers that went to a pool of their binding with their slot, see
+    // leaveForBinding. They no longer run tests here, so a slot this pool
+    // gets back needs a worker of its own again.
+    var left = 0;
+    int live() => spawned - left;
     void rampUp() {
-      if (spawned >= slots || scheduler.isDrained) {
+      if (live() >= slots || scheduler.isDrained) {
         return;
       }
       spawned++;
@@ -3629,7 +3634,7 @@ class _WorkerPool {
       // A new worker starts and warms up for a second or two, worth it
       // only for a few seconds of tests.
       bool worthAnotherWorker() => scheduler.remainingMs ~/ (slots + 1) > 3000;
-      while (!scheduler.isDrained && spawned >= slots && worthAnotherWorker() && _freeSlots.take()) {
+      while (!scheduler.isDrained && live() >= slots && worthAnotherWorker() && _freeSlots.take()) {
         slots++;
         scheduler.workers = slots;
         rampUp();
@@ -3674,9 +3679,12 @@ class _WorkerPool {
       if (scheduler.claimedBy(slot) == file) {
         return false;
       }
-      // Its tests that are left need a worker without a binding.
+      // Its tests that are left need a worker without a binding. The last
+      // one stays, and so does one that no pool of its binding takes, as
+      // when that pool is done: a fresh worker without a binding takes its
+      // place, and the slot keeps running this pool's tests.
       final isLast = spawned - endedDrives == 1 && !scheduler.isDrained;
-      if (keepsWorkers || isLast) {
+      if (keepsWorkers || isLast || !_freeSlots.donate(worker)) {
         await _retire(worker);
         final replacement = _workers[slot] = await _spawn();
         await replacement.ready;
@@ -3684,10 +3692,9 @@ class _WorkerPool {
       }
       scheduler.leave(slot);
       slots--;
+      left++;
       scheduler.workers = max(1, slots);
-      if (_freeSlots.donate(worker)) {
-        donatedSlots.add(slot);
-      }
+      donatedSlots.add(slot);
       return true;
     }
 

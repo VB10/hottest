@@ -98,6 +98,10 @@ class FileScheduler {
   /// worker, as their sum and count.
   final Map<String, ({int ms, int count})> _ran = {};
 
+  /// Every test that finished in this run, of any file, for the files that
+  /// have no time yet, see [remainingMs].
+  var _finished = (ms: 0, count: 0);
+
   /// The file of every test handed out.
   final Map<int, String> _fileOf = {};
 
@@ -233,6 +237,7 @@ class FileScheduler {
     if (file == null) {
       return _notify();
     }
+    _finished = (ms: _finished.ms + ms, count: _finished.count + 1);
     if (_sharedFirsts.contains(index)) {
       final usual = _expectedMs(index);
       if (usual != null) {
@@ -309,10 +314,16 @@ class FileScheduler {
   int _evenShareMs() => remainingMs ~/ workers;
 
   /// The time the tests no worker took yet take, as far as known.
+  ///
+  /// A test without a time counts as the usual one of its file, or before
+  /// any of its file finished, as the average test of this run. Without a
+  /// history, in a first run, most files have no time, and a pool would
+  /// think it had nearly nothing left and take no free slot.
   int get remainingMs {
+    final averageMs = _finished.count == 0 ? 0 : _finished.ms ~/ _finished.count;
     var sum = 0;
     for (final MapEntry(key: file, value: left) in _leftOf.entries) {
-      sum += left.ms + left.unknown * (_usualMs(file) ?? 0);
+      sum += left.ms + left.unknown * (_usualMs(file) ?? averageMs);
     }
     return sum;
   }

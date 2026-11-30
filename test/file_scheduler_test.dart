@@ -251,4 +251,18 @@ void main() {
     await changed;
     expect(scheduler.isDrained, isTrue);
   });
+
+  test('without times, files no test of which ran count as the average test of the run', () {
+    final scheduler = FileScheduler({
+      'a_test.dart': [0, 1],
+      'b_test.dart': [2, 3, 4],
+    }, expectedMs: (_) => null);
+    expect(scheduler.remainingMs, 0);
+    expect(scheduler.next(1), 0);
+    scheduler.finished(0, ms: 400);
+    expect(scheduler.next(1), 1);
+    scheduler.finished(1, ms: 200);
+    // b has no time and none of its tests ran: 3 tests of the average 300 ms.
+    expect(scheduler.remainingMs, 900);
+  });
 }
