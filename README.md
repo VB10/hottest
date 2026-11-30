@@ -15,14 +15,31 @@ Your tests stay as they are.
 ## The numbers
 
 Five open-source Flutter apps, from 2,200 to 49,761 tests, each on the Flutter version it pins.
-Both runners run with their default parallelism, as you would run them.
+Each runner runs once with the same parallelism, and once with its own default.
 A run counts only when every test passed, and both runners ran the same tests with the same result, compared test by test.
 [benchmark/](benchmark/README.md) has the scripts, the rules, and every sample.
 
 - **Warm**: nothing changed since the last run, the rerun before a commit.
 - **Cold**: the first run in a checkout, without `build/` and without hottest's caches.
 
-### On a developer machine
+### With the same parallelism
+
+`flutter test --concurrency=N` time → `hottest --workers=N` time, with N the logical CPUs of the machine.
+That is what you get when you tune `flutter test` to your machine, and more than hottest's default of 3 workers per 4 CPUs.
+
+| App | M5 Max (N = 18), warm | M5 Max (N = 18), cold | M1 Max (N = 10), warm | M1 Max (N = 10), cold |
+| --- | ---: | ---: | ---: | ---: |
+| lotti | | | 3032 s → **207 s** · **14.7×** | 3418 s → 2242 s · 1.5× |
+| plezy | | | 177 s → **47 s** · **3.8×** | 216 s → 150 s · 1.4× |
+| zulip | | | 45 s → **18 s** · **2.5×** | 56 s → 31 s · 1.8× |
+| mhabit | | | 91 s → **35 s** · **2.6×** | 110 s → 89 s · 1.2× |
+| wger | | | 56 s → **17 s** · **3.2×** | 72 s → 34 s · 2.2× |
+| **All but lotti** | | | **3.2×** | 1.5× |
+
+The M1 Max numbers are the median of 2 runs, lotti 1 run, all with hottest `48268b6`.
+The M5 Max numbers are still to come.
+
+### With each runner's default, on a developer machine
 
 `flutter test` time → `hottest` time.
 
@@ -160,10 +177,10 @@ Until then, try it on your suite, and open an issue with your numbers or ideas.
 <summary><strong>How it was measured</strong></summary>
 
 - **Machines:** Apple M5 Max (18 logical CPUs, 64 GiB, macOS 26.5), Apple M1 Max (10 logical CPUs, 32 GiB), Blacksmith `blacksmith-16vcpu-ubuntu-2404` and `blacksmith-4vcpu-ubuntu-2404`, GitHub Actions `ubuntu-latest`.
-- **hottest:** commit `7390b4e`, `1811d4b` for lotti on the M1 Max, and `3964555` for mhabit on CI, after a fix that stopped Linux from rebuilding mhabit's native library on every run.
+- **hottest:** commit `48268b6` for the same parallelism; for the defaults `7390b4e`, `1811d4b` for lotti on the M1 Max, and `3964555` for mhabit on CI, after a fix that stopped Linux from rebuilding mhabit's native library on every run.
 - **Apps and Flutter versions:** lotti `f2218ea` on 3.47.9 (with `--exclude-tags=eval-live`, as its CI), plezy `b3d4e66` on 3.47.1, zulip `c0bbf76` on its pinned Flutter commit `a29b620`, mhabit `d54493c` on 3.47.9, wger `6fc0158` on 3.50.1.
   [puro2](https://puro2.phntm.xyz) installs each version.
-- **Parallelism:** the default of each runner. `flutter test` runs half the logical CPUs at once, hottest 3 workers per 4.
+- **Parallelism:** the same N for both, the logical CPUs of the machine, or the default of each runner. `flutter test` runs half the logical CPUs at once by default, hottest 3 workers per 4.
 - **Method:** [benchmark/run.dart](benchmark/run.dart), with the rules in [benchmark/README.md](benchmark/README.md).
   The runners take turns, nothing else runs during a sample, and hottest starts from an empty cache folder of its own.
 - **Not in the numbers:** apps whose tests fail under `flutter test` itself on some runs, and apps whose tests need `--isolate-files` with hottest.
