@@ -69,12 +69,6 @@
     "edit": "lib/src/constants.dart",
     "build_runner": true
   },
-  "ubuntu_bootstrap": {
-    "url": "https://github.com/canonical/ubuntu-desktop-provision",
-    "sha": "b3906fe7bea0fc1d4f47f4dd61b8c2c522fc4542",
-    "path": "apps/ubuntu_bootstrap",
-    "edit": "lib/ubuntu_bootstrap.dart"
-  },
   "super_editor": {
     "url": "https://github.com/Flutter-Bounty-Hunters/super_editor",
     "sha": "eb49564fd84deb2aa76f5b4484134e80228817ce",
