@@ -81,7 +81,7 @@ class TestReport {
         }
         if (test.outcome == TestOutcome.flaky) {
           // It passed, the errors of its first run are what a human looks at.
-          final message = [_flakyMessage, ...test.errors].join('\n\n');
+          final message = [test._flakyMessage, ...test.errors].join('\n\n');
           emit('print', {'testID': testId, 'messageType': 'print', 'message': message}, time);
         } else {
           for (final error in test.errors) {
@@ -137,7 +137,7 @@ class TestReport {
             // A pass, with the failure of its first run as Maven Surefire
             // reports a test that passed on a rerun. Other readers skip it.
             buffer.writeln(
-              '      <flakyFailure message="${_xml(_flakyMessage)}">${_xml(test.errors.join('\n\n'))}</flakyFailure>',
+              '      <flakyFailure message="${_xml(test._flakyMessage)}">${_xml(test.errors.join('\n\n'))}</flakyFailure>',
             );
           case TestOutcome.skipped:
             buffer.writeln('      <skipped/>');
@@ -162,7 +162,7 @@ enum TestOutcome {
   skipped,
 
   /// Failed after other tests in a shared worker and passed alone: it
-  /// depends on what earlier tests left behind.
+  /// depends on what earlier tests left behind, or is flaky itself.
   flaky,
 }
 
@@ -178,6 +178,7 @@ class TestRecord {
     this.column,
     this.errors = const [],
     this.output,
+    this.flakyStatement,
   });
 
   /// The test file relative to the project, like `test/a_test.dart`.
@@ -199,10 +200,13 @@ class TestRecord {
   /// What the test printed, only kept for failures.
   final String? output;
 
+  /// For a flaky test, what happened: the test it failed after.
+  final String? flakyStatement;
+
+  String get _flakyMessage => ['flaky', ?flakyStatement].join(': ');
+
   bool get failed => outcome == TestOutcome.failed;
 }
-
-const _flakyMessage = 'flaky: failed after other tests in a shared worker, passed alone in a fresh one';
 
 Map<String, Object?> _metadata({required bool skipped}) => {'skip': skipped, 'skipReason': null};
 

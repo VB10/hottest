@@ -134,8 +134,9 @@ The CI flags are those of `flutter test` and `dart test`: `--total-shards`, `--s
 A warm worker runs many files, so a test can see what an earlier file left in a global or a singleton.
 `flutter test` hides that, since every file gets a new process.
 
-- **A failed test runs again in a fresh worker.** When it passes there, hottest counts it as flaky, the run still passes, and it names the files that ran in that worker before it and the static fields they changed.
-  The file gets a worker of its own from then on.
+- **A failed test runs again in a fresh worker.** When it passes there, hottest counts it as flaky and the run still passes.
+  It names the test that ran right before it in the shared worker, and the last test of another file: either one of them left state behind, or the test is flaky itself.
+  hottest doesn't investigate further during a run. The file gets a worker of its own from then on.
 - **`hottest --check-static-state`** looks for static fields and shared test variables that tests change, across the whole suite.
 - **`hottest --isolate-files`** gives every file a fresh worker, like `flutter test`, and keeps the kernel caches.
   A suite built on app-wide singletons, like `GetIt` set up in a test's `main()`, needs it until the tests reset what they set up.

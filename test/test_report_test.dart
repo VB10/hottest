@@ -28,6 +28,7 @@ final _report = TestReport([
     outcome: TestOutcome.flaky,
     duration: Duration(milliseconds: 10),
     errors: ['Expected: 3'],
+    flakyStatement: 'It failed in a shared worker after test/a_test.dart "x", and passed alone in a fresh worker.',
   ),
 ]);
 
@@ -99,7 +100,10 @@ void main() {
     });
 
     test('a flaky test passes with its first failure as a flaky one', () {
-      expect(xml, contains('<flakyFailure message="flaky: failed after other tests'));
+      expect(
+        xml,
+        contains('<flakyFailure message="flaky: It failed in a shared worker after test/a_test.dart &quot;x&quot;'),
+      );
       expect(xml, isNot(contains('<failure message="flaky')));
     });
   });

@@ -95,9 +95,6 @@ Duration _sharedLimit(int? knownMs) {
   return Duration(milliseconds: max(30000, 4 * (knownMs ?? 0)));
 }
 
-/// Failed tests whose static state the run reads right after they failed,
-/// to compare with a fresh worker, as reading it takes a while.
-const _maxReplays = 20;
 const _ignoreFile = 'test/static_state_ignore.txt';
 
 /// The package config, here or at the root of a pub workspace.
@@ -607,8 +604,8 @@ Future<int> _runOnce(_Options options) async {
   }
   if (flaky > 0 && !options.isolateFiles) {
     stdout.writeln(
-      '\nTests that pass alone but fail after others share state between files. '
-      '--isolate-files runs every file in a worker of its own, like flutter test.',
+      '\n--isolate-files runs every file in a worker of its own, like flutter test. '
+      '--check-static-state looks for static state that tests change.',
     );
   }
   // A flaky test passed in a fresh worker, the warning above says why.
@@ -1008,90 +1005,6 @@ List<SharedTestVariable> _sharedTestVariablesOf(String path) {
   }
 }
 
-/// The other files whose tests ran before test [index] in its worker, the
-/// last one first.
-List<String> _filesBefore(int index, Map<int, _Result> results, List<String> names) {
-  final failure = results[index]!;
-  final seq = failure.seq;
-  if (seq == null || failure.worker == null) {
-    return const [];
-  }
-  final own = _split(names[index]).$1;
-  final earlier = [
-    for (final MapEntry(key: other, value: result) in results.entries)
-      if (result.worker == failure.worker && result.seq != null && result.seq! < seq)
-        (result.seq!, _split(names[other]).$1),
-  ]..sort((a, b) => b.$1 - a.$1);
-  return {
-    for (final (_, file) in earlier)
-      if (file != own) file,
-  }.toList();
-}
-
-/// Why [testName] passed alone but failed after other tests in one worker.
-///
-/// [shared] is the worker it failed in, right after it failed. [fresh] is a
-/// fresh worker right after it passed there.
-void _reportCandidates(
-  String testName,
-  _Result failure,
-  StaticStateSnapshot? shared,
-  StaticStateSnapshot? fresh,
-  List<String> ranBefore,
-) {
-  stdout
-    ..writeln('\n⚠ failed after other tests in a shared worker, passed in a fresh one: $testName')
-    // The fresh worker runs it while the others are done, on an idle CPU.
-    ..writeln('  The fresh worker ran it alone, on an idle CPU, without the load of the other workers.')
-    ..writeln('  It may depend on timing, on state earlier tests left behind, or both.');
-  if (failure.errors.any((it) => it.contains('TimeoutException'))) {
-    stdout.writeln('  It timed out, which points to timing.');
-  }
-  if (ranBefore.isNotEmpty) {
-    final more = ranBefore.length > 3 ? ', and ${ranBefore.length - 3} more' : '';
-    stdout.writeln(
-      '  Its worker ran these files before it, the last first: test/${ranBefore.take(3).join(', test/')}$more.',
-    );
-  }
-  if (shared != null && fresh != null) {
-    final ignored = _ignoredStaticFields();
-    final differences = shared
-        .diff(fresh, sameIsolate: false)
-        .where((it) => !ignored.any(_nameOf(it.field).startsWith))
-        .toList();
-    final own = differences.where((it) => _isOwn(it.field)).toList();
-    // A field that changed holds state, one that got its first value
-    // mostly holds a constant, so the changed ones show first.
-    final dependencies = differences.where((it) => !_isOwn(it.field)).toList()
-      ..sort(
-        (a, b) => (a.kind == StaticChangeKind.initialized ? 1 : 0) - (b.kind == StaticChangeKind.initialized ? 1 : 0),
-      );
-    if (differences.isEmpty) {
-      stdout.writeln(
-        '  No static field differs between the two workers: it is timing, or state deeper in an object graph.',
-      );
-    } else {
-      stdout.writeln(
-        '  A hint for state: static fields that differ in the worker it failed in, compared to the fresh one:',
-      );
-      _printChanges([...own, ...dependencies.take(10)]);
-      if (dependencies.length > 10) {
-        stdout.writeln('  and ${dependencies.length - 10} more fields of dependencies.');
-      }
-    }
-  }
-  final file = 'test/${testName.split(' ').first}';
-  final variables = File(file).existsSync() ? _sharedTestVariablesOf(file) : const <SharedTestVariable>[];
-  if (variables.isNotEmpty) {
-    stdout.writeln('  Variables the tests of its file share:');
-    for (final variable in variables) {
-      stdout.writeln('    $variable');
-    }
-  }
-}
-
-/// Prints the output and errors of failed and flaky tests, flaky ones as
-/// they failed in the shared worker.
 /// Says that [file] runs in one worker because [test] relies on [reliesOn],
 /// or on several tests before it when that is null.
 void _reportOrdered(String file, String test, String? reliesOn, {required bool isNew}) {
@@ -1107,11 +1020,39 @@ void _reportOrdered(String file, String test, String? reliesOn, {required bool i
     ..writeln('  Let each test set up what it needs, in setUp or in the test, to run its tests in parallel again.');
 }
 
+/// What happened to a flaky test, only what the run saw: the tests it ran
+/// after, and that it passed alone.
+String _flakyStatement(List<String> names, _Result result) {
+  String label(int index) {
+    final (file, name) = _split(names[index]);
+    return 'test/$file "$name"';
+  }
+
+  final after = result.after;
+  if (after == null) {
+    return 'It failed as the first test of a shared worker, and passed alone in a fresh worker.\n'
+        'It may be flaky.';
+  }
+  final other = result.afterOtherFile;
+  final others = result.ranAfter == 1 ? '1 other test' : '${result.ranAfter} other tests';
+  return [
+    'It failed in a shared worker after $others, and passed alone in a fresh worker.',
+    'The test before it: ${label(after)}.',
+    if (other != null && other != after) 'The last test of another file before it: ${label(other)}.',
+    if (other == null) 'Only tests of its own file ran before it there.',
+    'It may depend on state an earlier test left behind, or be flaky itself.',
+  ].join('\n');
+}
+
+/// Prints the output and errors of failed and flaky tests, flaky ones as
+/// they failed in the shared worker.
 void _report(List<String> names, Map<int, _Result> results) {
   for (final MapEntry(key: index, value: result) in results.entries) {
     final header = switch (result.outcome) {
       TestOutcome.failed => '✗ ${names[index]}',
-      TestOutcome.flaky => '⚠ flaky, failed after other tests, passed alone: ${names[index]}',
+      TestOutcome.flaky =>
+        '⚠ flaky: ${names[index]}\n'
+            '${_flakyStatement(names, result).split('\n').map((line) => '  $line').join('\n')}',
       TestOutcome.passed || TestOutcome.skipped => null,
     };
     if (header == null) {
@@ -1820,6 +1761,7 @@ void _writeFileReports(
   if (options.fileReporters.isEmpty) {
     return;
   }
+  final names = [for (final declaration in declarations) declaration.name];
   final report = TestReport([
     for (final MapEntry(key: index, value: result) in results.entries.toList()..sort((a, b) => a.key.compareTo(b.key)))
       () {
@@ -1835,6 +1777,7 @@ void _writeFileReports(
           column: declaration.column,
           errors: result.errors,
           output: result.output,
+          flakyStatement: result.outcome == TestOutcome.flaky ? _flakyStatement(names, result) : null,
         );
       }(),
     for (final MapEntry(key: file, value: output) in broken.entries)
@@ -2507,6 +2450,9 @@ class _Result {
     this.errors,
     this.output, {
     this.isolationDependent = false,
+    this.after,
+    this.afterOtherFile,
+    this.ranAfter = 0,
     this.skipped = false,
     this.setUpAllMs = 0,
     this.tearsDown = false,
@@ -2545,6 +2491,14 @@ class _Result {
 
   /// Failed in a shared worker, passed alone in a fresh one.
   final bool isolationDependent;
+
+  /// The test that ran right before it in the shared worker it failed in,
+  /// null when it ran first there, and how many tests ran there before it.
+  final int? after;
+  final int ranAfter;
+
+  /// The last test of another file that ran before it in that worker.
+  final int? afterOtherFile;
 
   /// Failed without the tests its file declares before it, passed after
   /// them, which `dart test` and `flutter test` always run first.
@@ -3443,9 +3397,12 @@ class _WorkerPool {
       return results;
     }
     final results = <int, _Result>{};
-    // The state of the worker right after a test failed in it, to compare
-    // with a fresh worker in which the test passes.
-    final failureStates = <int, StaticStateSnapshot>{};
+    // Per worker the test that ran last, the last one of the file before
+    // its file, and how many ran, to name what a test failed after.
+    final lastIn = <int, int>{};
+    final lastOfFileBefore = <int, int>{};
+    final countIn = <int, int>{};
+    final ranAfter = <int, ({int? test, int? otherFile, int count})>{};
     // Files a worker reported to take down after their last test, in this
     // run or the one before.
     final tearingDown = {
@@ -3671,6 +3628,20 @@ class _WorkerPool {
             return _Result(limit.inMilliseconds, [_hungMessage(limit)], worker.log);
           }, sharedLimit: isOwn ? null : _sharedLimit(_history.timings[names[index]]));
           results[index] = result;
+          final last = lastIn[worker.id];
+          final lastIsOtherFile = last != null && _split(names[last]).$1 != file;
+          ranAfter[index] = (
+            test: last,
+            otherFile: lastIsOtherFile ? last : lastOfFileBefore[worker.id],
+            count: countIn[worker.id] ?? 0,
+          );
+          if (!result.skipped) {
+            if (lastIsOtherFile) {
+              lastOfFileBefore[worker.id] = last;
+            }
+            lastIn[worker.id] = index;
+            countIn[worker.id] = (countIn[worker.id] ?? 0) + 1;
+          }
           // The round trip, as thousands of tiny tests take mostly that.
           // Known with the first test of the file, before it is shared.
           if (result.tearsDown) {
@@ -3693,13 +3664,6 @@ class _WorkerPool {
             // The rest of the batch never ran in it.
             scheduler.giveBack(batch.sublist(i + 1));
             break;
-          }
-          final isDiagnosable = !result.passed && worker.isIdle && failureStates.length < _maxReplays;
-          if (isDiagnosable) {
-            final state = await _tryCaptureStaticState(worker);
-            if (state != null) {
-              failureStates[index] = state;
-            }
           }
         }
         if (isOwn) {
@@ -3788,7 +3752,6 @@ class _WorkerPool {
       for (final e in results.entries)
         if (!e.value.passed) e.key,
     ];
-    final freshStates = <int, StaticStateSnapshot>{};
     final failedByFile = <String, Set<int>>{};
     for (final index in failed) {
       (failedByFile[_split(names[index]).$1] ??= {}).add(index);
@@ -3839,17 +3802,14 @@ class _WorkerPool {
               shared.errors,
               shared.output,
               isolationDependent: true,
+              after: ranAfter[i]?.test,
+              afterOtherFile: ranAfter[i]?.otherFile,
+              ranAfter: ranAfter[i]?.count ?? 0,
               worker: shared.worker,
               at: shared.at,
               seq: shared.seq,
             );
             _history.markOwnWorker(file);
-          }
-          if (failureStates.containsKey(i)) {
-            final state = await _tryCaptureStaticState(fresh);
-            if (state != null) {
-              freshStates[i] = state;
-            }
           }
         }
         progress.stopped(fresh.id);
@@ -3887,28 +3847,12 @@ class _WorkerPool {
               return;
             }
             // dart test runs the file in order, so it passes there too. The
-            // file stays on one worker from now on, and its author learns
-            // which test to make independent to run it in parallel again.
-            final test = reliant.first;
-            final earlier = [
-              for (final i in upToLast)
-                if (i < test) i,
-            ];
-            final reliesOn = await _findReliedOn(file, names, test, earlier);
-            final name = _split(names[test]).$2;
-            final reliedOnName = reliesOn == null ? null : _split(names[reliesOn]).$2;
-            _history.markOrdered(file, test: name, reliesOn: reliedOnName);
-            reports.add(() => _reportOrdered(file, name, reliedOnName, isNew: true));
+            // file stays on one worker from now on.
+            final name = _split(names[reliant.first]).$2;
+            _history.markOrdered(file, test: name, reliesOn: null);
+            reports.add(() => _reportOrdered(file, name, null, isNew: true));
           },
       ]);
-      for (final e in results.entries) {
-        if (e.value.isolationDependent) {
-          final ranBefore = _filesBefore(e.key, results, names);
-          reports.add(
-            () => _reportCandidates(names[e.key], e.value, failureStates[e.key], freshStates[e.key], ranBefore),
-          );
-        }
-      }
     }
     _history.setUpMs = scheduler.setUpMs;
     // A file whose tests all ran without a tear down has none any more.
@@ -3919,43 +3863,6 @@ class _WorkerPool {
     _history.tearingDown = {..._history.tearingDown.difference(ranWithoutTearDown), ...reported};
     _remember(names, results);
     return results;
-  }
-
-  /// The test of [earlier] that [test] relies on: it passes in a fresh worker
-  /// right after it. Null when it relies on several of them, or on none
-  /// alone. Halves [earlier] in fresh workers, so it takes a few.
-  Future<int?> _findReliedOn(String file, List<String> names, int test, List<int> earlier) async {
-    Future<bool> passesAfter(List<int> before) async {
-      final (worker: fresh, :run) = await _spawnFor(file, names);
-      try {
-        for (final i in before) {
-          await run(i);
-        }
-        return (await run(test)).passed;
-      } on Object {
-        return false;
-      } finally {
-        await (fresh.isIdle ? fresh.exit() : Future.sync(fresh.kill));
-      }
-    }
-
-    var candidates = earlier;
-    while (candidates.length > 1) {
-      final half = candidates.length ~/ 2;
-      final first = candidates.sublist(0, half);
-      final second = candidates.sublist(half);
-      if (await passesAfter(first)) {
-        candidates = first;
-      } else if (await passesAfter(second)) {
-        candidates = second;
-      } else {
-        return null;
-      }
-    }
-    if (candidates.isEmpty) {
-      return null;
-    }
-    return await passesAfter(candidates) ? candidates.single : null;
   }
 
   /// Runs every test file in a worker of its own that only declares that
@@ -4124,16 +4031,6 @@ class _WorkerPool {
   /// Built once from any worker, because field ids only depend on the program.
   Future<StaticFieldIndex> _staticFields(_Worker worker) {
     return _staticFieldIndex ??= worker.indexStaticFields(_scope);
-  }
-
-  /// The diagnosis of a failure must not fail the run.
-  Future<StaticStateSnapshot?> _tryCaptureStaticState(_Worker worker) async {
-    try {
-      return await worker.captureStaticState(await _staticFields(worker));
-    } catch (e, stack) {
-      stderr.writeln('Could not read the static state of worker ${worker.id}: $e\n$stack');
-      return null;
-    }
   }
 
   /// Static fields that changed in any worker since it became ready.
