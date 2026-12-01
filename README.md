@@ -1,6 +1,12 @@
-# hottest
+<p align="center">
+  <img src="doc/logo.jpg" alt="hottest logo" width="180">
+</p>
 
-**A faster, hot-reloading test runner for Flutter and Dart.**
+<h1 align="center">hottest</h1>
+
+<p align="center">
+  <strong>A faster, hot-reloading test runner for Flutter and Dart.</strong>
+</p>
 
 You make a small change, run `flutter test`, and wait. Most of that wait isn't your assertions — it's the runner booting a fresh `flutter_tester` process for every file, recompiling packages that didn't change, re-bundling unchanged assets, and letting one slow test file stall the rest of your CPU.
 
