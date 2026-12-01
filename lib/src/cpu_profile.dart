@@ -20,7 +20,9 @@ class CpuProfiler {
   int total = 0;
 
   static Future<CpuProfiler> start(VmService service, String isolateId) async {
-    await service.setFlag('profile_period', '4000');
+    // Microseconds between samples, `HOTTEST_PROFILE_PERIOD`: a single short
+    // test needs more than the default gives.
+    await service.setFlag('profile_period', Platform.environment['HOTTEST_PROFILE_PERIOD'] ?? '4000');
     await service.clearCpuSamples(isolateId);
     return CpuProfiler(service, isolateId);
   }
