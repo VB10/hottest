@@ -1,0 +1,87 @@
+import 'dart:io';
+import 'dart:isolate';
+import 'package:hottest/src/cpu_profile.dart';
+import 'package:hottest/src/embedded_sources.dart';
+
+const outDir = 'build/hottest';
+
+/// The package config, here or at the root of a pub workspace.
+final String packageConfigPath = findUp('.dart_tool/package_config.json');
+
+/// Where workers write their CPU samples, see [CpuProfiler].
+final String? profileDirectory = Platform.environment['HOTTEST_PROFILE'];
+
+/// The checkout of hottest, which a snapshot or native executable runs apart
+/// from, so its launcher says where it is. `dart pub global run` and `dart
+/// run` start a snapshot elsewhere, their package config knows it. A native
+/// executable from a release has none, see [hottestSource].
+final String? hottestRoot =
+    Platform.environment['HOTTEST_ROOT'] ??
+    switch (Isolate.resolvePackageUriSync(Uri.parse('package:hottest/'))) {
+      final lib? => Directory.fromUri(lib).parent.path,
+      null => null,
+    };
+
+/// A source that hottest writes into a project, by its [path] in the
+/// checkout: from the checkout when hottest runs from one, so a change takes
+/// effect right away, else the copy compiled into hottest.
+String hottestSource(String path) {
+  final root = hottestRoot;
+  if (root != null) {
+    final file = File('$root/$path');
+    if (file.existsSync()) {
+      return file.readAsStringSync();
+    }
+  }
+  return embeddedSources[path] ?? (throw StateError('$path is not embedded, see tool/embed_sources.dart'));
+}
+
+/// The lockfile, here or at the root of a pub workspace.
+final String lockfilePath = findUp('pubspec.lock');
+
+/// [path] in the current directory or the closest directory above that has
+/// it, relative to the current directory. [path] when none has it.
+String findUp(String path) {
+  var directory = Directory.current;
+  while (true) {
+    final candidate = File('${directory.path}/$path');
+    if (candidate.existsSync()) {
+      return directory.path == Directory.current.path ? path : candidate.path;
+    }
+    final parent = directory.parent;
+    if (parent.path == directory.path) {
+      return path;
+    }
+    directory = parent;
+  }
+}
+
+/// A URI, or a path of one, that ends with `/`.
+String withSlash(String path) => path.endsWith('/') ? path : '$path/';
+
+/// A file path without the separator at its end, either one on Windows.
+String withoutSlash(String path) {
+  final ends = path.endsWith('/') || (Platform.isWindows && path.endsWith(r'\'));
+  return ends ? path.substring(0, path.length - 1) : path;
+}
+
+/// A file path that ends with the separator of the platform, `\` on
+/// Windows, like the paths of the files a watcher reports there.
+String withSeparator(String path) {
+  final separator = Platform.pathSeparator;
+  return path.endsWith(separator) ? path : '${withoutSlash(path)}$separator';
+}
+
+/// The last segment of a file path, after either separator on Windows.
+String baseName(String path) => path.split(Platform.isWindows ? RegExp(r'[/\\]') : RegExp('/')).last;
+
+String packageName() {
+  final name = RegExp(r'^name:\s*(\S+)', multiLine: true).firstMatch(File('pubspec.yaml').readAsStringSync());
+  return name!.group(1)!;
+}
+
+/// Where hottest caches kernels across checkouts.
+String get cacheRoot {
+  final home = Platform.environment['HOME'] ?? Directory.systemTemp.path;
+  return '${Platform.environment['XDG_CACHE_HOME'] ?? '$home/.cache'}/hottest';
+}

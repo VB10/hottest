@@ -1,0 +1,233 @@
+import 'dart:collection';
+import 'dart:math';
+import 'package:hottest/src/arguments.dart';
+import 'package:hottest/src/processors.dart';
+import 'package:hottest/src/project/sdk.dart';
+
+/// The options that take a value, `--name=value` or `--name value`,
+/// besides [sdkFlags].
+const valueOptions = {
+  'name',
+  'tags',
+  'tag',
+  'exclude-tags',
+  'exclude-tag',
+  'exclude',
+  'total-shards',
+  'shard-index',
+  'test-randomize-ordering-seed',
+  'workers',
+  'dart-define',
+  'dart-flags',
+  'coverage-path',
+  'file-reporter',
+  'fill-package-kernels-after',
+};
+
+/// The options without a value, `--no-<name>` turns one off.
+const flagOptions = {
+  'watch',
+  'isolate-files',
+  'fresh-worker-per-test',
+  'allow-network',
+  'check-static-state',
+  'force-compile',
+  'verbose',
+  'coverage',
+  'help',
+  'version',
+};
+
+const sdkFlags = ['flutter-sdk', 'flutter-binary', 'flutter-command', 'dart-sdk', 'dart-binary', 'dart-command'];
+
+/// The command line, with the names and abbreviations `flutter test` and
+/// `dart test` take for the same options.
+const argumentSpec = ArgumentSpec(
+  options: {...valueOptions, ...sdkFlags},
+  flags: flagOptions,
+  repeatable: {'dart-define', 'tags', 'exclude-tags', 'file-reporter', 'exclude'},
+  splitCommas: {'tags', 'exclude-tags', 'exclude'},
+  aliases: {'tag': 'tags', 'exclude-tag': 'exclude-tags', 'concurrency': 'workers'},
+  abbreviations: {'h': 'help', 'n': 'name', 't': 'tags', 'x': 'exclude-tags', 'j': 'workers'},
+);
+
+/// A wrong argument, reported to the caller without a stack trace.
+class UsageException implements Exception {
+  UsageException(this.message);
+
+  final String message;
+}
+
+class Options {
+  Options({
+    required this.workers,
+    this.dartDefines = const [],
+    required this.dartFlags,
+    required this.name,
+    this.tags = const [],
+    this.excludeTags = const [],
+    required this.forceCompile,
+    required this.watch,
+    required this.excludes,
+    required this.paths,
+    required this.freshWorkerPerTest,
+    required this.checkStaticState,
+    required this.verbose,
+    required this.totalShards,
+    required this.shardIndex,
+    required this.seed,
+    required this.fileReporters,
+    required this.coveragePath,
+    required this.isolateFiles,
+    required this.allowNetwork,
+    required this.sdk,
+    this.fillPackageKernelsAfter,
+    this.help = false,
+    this.version = false,
+  });
+
+  factory Options.parse(List<String> arguments) {
+    final Arguments args;
+    try {
+      args = parseArguments(arguments, argumentSpec);
+    } on ArgumentException catch (e) {
+      throw UsageException(e.message);
+    }
+    String? value(String name) => args[name];
+
+    final watch = args.flag('watch');
+    // A flutter_tester compiles and collects garbage on threads of its own,
+    // which add about 40% to the CPU of the test thread. One worker per core
+    // leaves them fighting for the cores, and suites finished 8 to 12% sooner
+    // with three workers per four cores.
+    final defaultWorkers = watch ? 4 : max(1, availableProcessors() * 3 ~/ 4);
+    final totalShards = int.parse(value('total-shards') ?? '1');
+    final shardIndex = int.parse(value('shard-index') ?? '0');
+    if (shardIndex < 0 || shardIndex >= totalShards) {
+      throw UsageException('--shard-index must be between 0 and ${totalShards - 1}');
+    }
+    final seed = switch (value('test-randomize-ordering-seed')) {
+      null || '0' => null,
+      'random' => Random().nextInt(1 << 32),
+      final number => int.parse(number),
+    };
+    final fileReporters = [
+      for (final reporter in args.all('file-reporter'))
+        switch (reporter.split(':')) {
+          [final format, ...final path] when (format == 'json' || format == 'junit') && path.isNotEmpty => (
+            format: format,
+            path: path.join(':'),
+          ),
+          _ => throw UsageException('--file-reporter takes json:<path> or junit:<path>, got $reporter'),
+        },
+    ];
+    return Options(
+      workers: int.tryParse(value('workers') ?? '') ?? defaultWorkers,
+      dartDefines: args.all('dart-define'),
+      dartFlags: value('dart-flags'),
+      name: value('name'),
+      tags: args.all('tags'),
+      excludeTags: args.all('exclude-tags'),
+      forceCompile: args.flag('force-compile'),
+      watch: watch,
+      freshWorkerPerTest: args.flag('fresh-worker-per-test'),
+      allowNetwork: args.flag('allow-network'),
+      checkStaticState: args.flag('check-static-state'),
+      verbose: args.flag('verbose'),
+      totalShards: totalShards,
+      shardIndex: shardIndex,
+      seed: seed,
+      fileReporters: fileReporters,
+      coveragePath: value('coverage-path') ?? (args.flag('coverage') ? 'coverage/lcov.info' : null),
+      // Hot reload needs warm workers that outlive a file.
+      isolateFiles: args.flag('isolate-files') && !watch,
+      sdk: () {
+        final requested = [
+          for (final flag in sdkFlags)
+            if (value(flag) != null) (flag: flag, value: value(flag)!),
+        ];
+        if (requested.length > 1) {
+          throw UsageException('Pass only one of ${sdkFlags.map((it) => '--$it').join(', ')}');
+        }
+        return requested.firstOrNull;
+      }(),
+      excludes: {...args.all('exclude')},
+      // An option hottest left out silently, like --plain-name, would run
+      // other tests than asked, so the parser refuses unknown ones.
+      paths: args.rest.isEmpty ? const ['test'] : args.rest,
+      fillPackageKernelsAfter: switch (value('fill-package-kernels-after')) {
+        null => null,
+        final pid => int.parse(pid),
+      },
+      help: args.flag('help'),
+      version: args.flag('version'),
+    );
+  }
+
+  final int workers;
+
+  /// Internal: the pid of the run to fill the package kernels after.
+  final int? fillPackageKernelsAfter;
+  final bool help;
+  final bool version;
+
+  /// `--dart-define` values, `NAME=value`, like flutter test takes them.
+  final List<String> dartDefines;
+  final String? dartFlags;
+  final String? name;
+
+  /// `--tags` selectors, which a test's tags must all match, as in
+  /// `flutter test`.
+  final List<String> tags;
+
+  /// `--exclude-tags` selectors, a test whose tags match any is left out.
+  final List<String> excludeTags;
+  final bool forceCompile;
+  final bool watch;
+
+  /// Test files that can't share a worker with the others, like a file that
+  /// installs a different test binding.
+  final Set<String> excludes;
+
+  /// Test files and directories to run, `test` without any.
+  final List<String> paths;
+
+  /// Experiment: a new flutter_tester per test, isolated like a fresh
+  /// isolate per test would be.
+  final bool freshWorkerPerTest;
+
+  final bool checkStaticState;
+
+  final bool verbose;
+
+  /// Splits the tests round-robin into [totalShards] parts and runs the
+  /// part at [shardIndex], like `flutter test --total-shards`.
+  final int totalShards;
+  final int shardIndex;
+
+  /// Runs the tests in a shuffled order instead of longest first.
+  final int? seed;
+
+  final List<({String format, String path})> fileReporters;
+
+  /// Where lcov coverage goes, null without `--coverage`.
+  final String? coveragePath;
+
+  /// Each test file in a worker of its own, like `flutter test`, instead of
+  /// warm workers that run the tests of all files. Slower, for projects
+  /// whose tests rely on a fresh isolate per file.
+  final bool isolateFiles;
+
+  /// Tests may reach the network, see `_NoNetwork` in the worker.
+  final bool allowNetwork;
+
+  /// The SDK to run with instead of the one the project's packages were
+  /// resolved with: a Flutter or Dart SDK directory, a `flutter` or `dart`
+  /// executable, or a command like `puro flutter`.
+  final SdkRequest? sdk;
+
+  String get dillSuffix {
+    final defines = dartDefines.isEmpty ? '' : '_${dartDefines.join(',').hashCode.toRadixString(36)}';
+    return defines;
+  }
+}

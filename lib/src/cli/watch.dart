@@ -1,0 +1,311 @@
+import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
+import 'dart:io';
+import 'package:hottest/src/cli/options.dart';
+import 'package:hottest/src/compile/frontend_server.dart';
+import 'package:hottest/src/progress.dart';
+import 'package:hottest/src/project/build_hooks.dart';
+import 'package:hottest/src/project/package_config.dart';
+import 'package:hottest/src/project/paths.dart';
+import 'package:hottest/src/project/sdk.dart';
+import 'package:hottest/src/project/test_assets.dart';
+import 'package:hottest/src/project/test_files.dart';
+import 'package:hottest/src/report/console.dart';
+import 'package:hottest/src/run/pools.dart';
+import 'package:hottest/src/run/shared_set_ups.dart';
+import 'package:hottest/src/test_report.dart';
+
+/// Keeps compiler and workers alive and hot reloads source changes.
+///
+/// Watches every package the tests compile from: this project, path
+/// dependencies, the pub cache and the Flutter SDK. A changed lockfile or
+/// package config restarts compiler and workers.
+Future<void> runWatch(Options options) async {
+  final input = stdin.transform(utf8.decoder).transform(const LineSplitter()).asBroadcastStream();
+  var filter = options.name;
+  final dill = watchDill();
+  while (true) {
+    final session = await watchSession(options, input, filter, dill);
+    filter = session.filter;
+    if (!session.restart) {
+      if (dill.path != '$outDir/watch.dill') {
+        for (final file in dill.parent.listSync().whereType<File>()) {
+          if (file.path.startsWith(dill.path)) {
+            try {
+              file.deleteSync();
+            } on FileSystemException {
+              // A worker still maps it, the next session of this pid reuses it.
+            }
+          }
+        }
+      }
+      exit(0);
+    }
+  }
+}
+
+/// The changes hot reloaded into the workers of this watch session, in
+/// order: copies of the deltas, as the compiler writes the next one to the
+/// same file. A worker that starts later, like a fresh one for a test that
+/// failed, starts from the kernel of the session and reloads these first, so
+/// it runs the code as it is now.
+final hotReloads = <String>[];
+
+/// Locks this process holds while it runs, see [watchDill].
+final heldLocks = <RandomAccessFile>[];
+
+/// The kernel of this watch session: `watch.dill`, which a session in this
+/// project starts from again, or a kernel of its own while another session
+/// has that one.
+///
+/// Two sessions compiling to one file would load each other's kernels, and
+/// on Windows the second can't write a file the first one's workers map.
+File watchDill() {
+  final lock = File('$outDir/watch.lock');
+  try {
+    lock.parent.createSync(recursive: true);
+    // Released when this process ends, also when it is killed.
+    heldLocks.add(lock.openSync(mode: FileMode.append)..lockSync());
+    return File('$outDir/watch.dill');
+  } on FileSystemException {
+    return File('$outDir/watch-$pid.dill');
+  }
+}
+
+Future<({String? filter, bool restart})> watchSession(
+  Options options,
+  Stream<String> input,
+  String? initialFilter,
+  File dill,
+) async {
+  // The session compiles its kernel anew, with every change so far.
+  hotReloads.clear();
+  for (final file in dill.parent.existsSync() ? dill.parent.listSync().whereType<File>() : const <File>[]) {
+    if (file.path.startsWith('${dill.path}.reload-')) {
+      try {
+        file.deleteSync();
+      } on FileSystemException {
+        // Mapped by a worker that is still exiting, overwritten later.
+      }
+    }
+  }
+  final sdk = Sdk.locate(options.sdk);
+  final packages = PackageConfig.load();
+
+  await runBuildHooks(sdk);
+  if (await ensureTestAssets(sdk)) {
+    stdout.writeln('bundled assets');
+  }
+  final assetFiles = assetSources().map((it) => File(it).absolute.path).toSet();
+  final assetDirectories = assetFiles.map((it) => File(it).parent.path).toSet();
+
+  var phase = Stopwatch()..start();
+  final testFiles = selectTestFiles(options);
+  // Started now, it answers on the first save.
+  final analysis = analysisFor(sdk)..warmUp();
+  unawaited(sharedSetUpsFor(sdk).read([for (final file in testFiles) file.substring('test/'.length)]));
+  final (:compiler, :entry, :broken) = await compileTestFiles(sdk, dill, options, testFiles);
+  stdout.writeln('compiled in ${phase.elapsedMilliseconds}ms');
+  // shortcut: a broken file stays out until the watcher restarts.
+  reportBroken(broken);
+  // The compiled content of the project's files, path dependencies
+  // included, to see what a change does to variables hot reload keeps.
+  // The pub cache and the SDK would cost too much memory.
+  final project = '${Directory.current.path}${Platform.pathSeparator}';
+  final compiled = {
+    for (final path in compiler.sourcePaths)
+      if (path.startsWith(project)) path: File(path).readAsStringSync(),
+  };
+
+  phase = Stopwatch()..start();
+  final pool = Pools(sdk, dill, options, testFiles);
+  var names = await pool.start();
+  reportBroken(pool.undeclarable, undeclarable: pool.undeclarable.keys.toSet());
+  stdout.writeln('${options.workers} workers ready in ${phase.elapsedMilliseconds}ms');
+
+  var filter = initialFilter;
+  Future<void> runSelected() async {
+    final stopwatch = Stopwatch()..start();
+    final results = await pool.runAll(names, filter);
+    reportFailures(names, results);
+    final failed = results.values.where((r) => r.outcome == TestOutcome.failed).length;
+    final flaky = results.values.where((r) => r.outcome == TestOutcome.flaky).length;
+    final skipped = results.values.where((r) => r.skipped).length;
+    final summary = summaryLine(
+      passed: results.length - failed - flaky - skipped,
+      failed: failed,
+      skipped: skipped,
+      flaky: flaky,
+      took: stopwatch.elapsed,
+      workers: pool.workersUsed,
+      color: isInteractiveTerminal(),
+    );
+    stdout.writeln('$summary  (filter: ${filter ?? 'all'})');
+  }
+
+  await runSelected();
+
+  var busy = Future<void>.value();
+  void serialize(Future<void> Function() action) {
+    busy = busy.then((_) => action()).catchError((Object e, StackTrace s) {
+      stderr.writeln('$e\n$s');
+    });
+  }
+
+  final done = Completer<bool>();
+  final subscriptions = <StreamSubscription<Object?>>[];
+  final watchedRoots = <String>{};
+  // Import URI to the path that changed.
+  final changed = <Uri, String>{};
+  void restartWorkers() {
+    if (!done.isCompleted) {
+      done.complete(true);
+    }
+  }
+
+  Timer? debounce;
+  // Assigned below, after onChange, which it registers.
+  late final void Function() watchNewRoots;
+
+  void onChange(FileSystemEvent event) {
+    // Workers and the asset bundle cache assets, a restart rebundles them.
+    // A new file in an asset directory may be a new asset.
+    final isAsset = assetFiles.contains(event.path) || assetDirectories.contains(File(event.path).parent.path);
+    if (isAsset) {
+      stdout.writeln('${baseName(event.path)} changed, restarting.');
+      if (!done.isCompleted) {
+        done.complete(true);
+      }
+      return;
+    }
+    if (!event.path.endsWith('.dart')) {
+      return;
+    }
+    // Only files the tests compile from matter, a new file is in an import.
+    final uri = packages.importUri(event.path);
+    if (!compiler.sources.contains(uri) && !compiler.sources.contains(File(event.path).absolute.uri)) {
+      return;
+    }
+    changed[uri] = File(event.path).absolute.path;
+    debounce?.cancel();
+    debounce = Timer(const Duration(milliseconds: 50), () {
+      final files = changed.keys.toList();
+      final paths = changed.values.toList();
+      changed.clear();
+      serialize(() async {
+        final contents = {
+          for (final path in paths)
+            if (File(path).existsSync()) path: File(path).readAsStringSync(),
+        };
+        final retained = <String>[];
+        // Files the analyzer can't read, which may hide a changed initializer.
+        final unread = <String>[];
+        for (final MapEntry(key: path, value: content) in contents.entries) {
+          final (:changed, :parses) = await analysis.changedInitializers(before: compiled[path], after: content);
+          retained.addAll([for (final name in changed) '${baseName(path)} $name']);
+          if (parses != true) {
+            unread.add(baseName(path));
+          }
+        }
+        if (retained.isNotEmpty) {
+          stdout.writeln('${retained.join(', ')} changed its initializer, restarting workers.');
+          restartWorkers();
+          return;
+        }
+        final stopwatch = Stopwatch()..start();
+        final delta = await compiler.recompile(entry, files);
+        if (delta == null) {
+          stdout.writeln('compile failed, fix the error and save again');
+          return;
+        }
+        if (unread.isNotEmpty) {
+          final by = analysis.analyzer ?? 'No analyzer';
+          stdout.writeln("$by can't read ${unread.join(', ')}, restarting workers in case an initializer changed.");
+          compiler.reject();
+          restartWorkers();
+          return;
+        }
+        final compileMs = stopwatch.elapsedMilliseconds;
+        final reloaded = await pool.hotReload(delta);
+        if (!reloaded) {
+          compiler.reject();
+          stdout.writeln('Restarting workers.');
+          restartWorkers();
+          return;
+        }
+        compiler.accept();
+        final copy = File('${dill.path}.reload-${hotReloads.length}.dill');
+        File(delta).copySync(copy.path);
+        hotReloads.add(copy.path);
+        compiled.addAll(contents);
+        final redeclared = await pool.redeclare();
+        if (redeclared == null) {
+          stdout.writeln('A test file changed its test binding, restarting workers.');
+          restartWorkers();
+          return;
+        }
+        names = redeclared;
+        watchNewRoots();
+        stdout.writeln(
+          '${files.map((f) => f.pathSegments.last).join(', ')}: '
+          'compiled in ${compileMs}ms, reloaded in ${stopwatch.elapsedMilliseconds - compileMs}ms',
+        );
+        await runSelected();
+      });
+    });
+  }
+
+  // Package roots of all compiled sources, and the test directory, which
+  // holds test files that are not part of a package.
+  watchNewRoots = () {
+    final roots = {'${Directory.current.path}/test', ...compiler.sourcePaths.map(packages.rootOf).nonNulls};
+    for (final root in roots.difference(watchedRoots)) {
+      watchedRoots.add(root);
+      subscriptions.add(Directory(root).watch(recursive: true).listen(onChange));
+    }
+  };
+
+  watchNewRoots();
+
+  void onDependencies(FileSystemEvent event) {
+    final name = baseName(event.path);
+    if (name == 'pubspec.lock' || name == 'package_config.json') {
+      stdout.writeln('$name changed, restarting.');
+      if (!done.isCompleted) {
+        done.complete(true);
+      }
+    }
+  }
+
+  subscriptions
+    ..add(File(lockfilePath).parent.watch().listen(onDependencies))
+    ..add(File(packageConfigPath).parent.watch().listen(onDependencies))
+    ..add(
+      input.listen((line) {
+        if (line == 'q') {
+          if (!done.isCompleted) {
+            done.complete(false);
+          }
+          return;
+        }
+        if (line.isNotEmpty) {
+          filter = line;
+        }
+        serialize(runSelected);
+      }),
+    );
+  stdout.writeln(
+    'Watching ${watchedRoots.length} package roots. Enter reruns, typing text sets the name filter, q quits.',
+  );
+
+  final restart = await done.future;
+  debounce?.cancel();
+  for (final subscription in subscriptions) {
+    await subscription.cancel();
+  }
+  await busy;
+  await pool.exit();
+  await compiler.quit();
+  return (filter: filter, restart: restart);
+}
