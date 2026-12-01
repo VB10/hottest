@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="doc/logo.jpg" alt="hottest logo" width="180">
+  <img src="doc/logo.png" alt="hottest logo" width="180">
 </p>
 
 <h1 align="center">hottest</h1>
