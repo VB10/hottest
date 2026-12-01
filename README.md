@@ -8,6 +8,13 @@
   <strong>A faster, hot-reloading test runner for Flutter and Dart.</strong>
 </p>
 
+<p align="center">
+  <img src="doc/race.gif" alt="Animation: the same 62 tests on four cores, hottest on top, flutter test below. hottest analyzes and compiles once, boots four warm workers, runs the longest file first and steals tests, finishing 2.1× sooner. flutter test boots a process and compiles for every file and leaves cores idle behind one long file. A counter shows how many tests each runner has run. Every test cell has the same width in both runs." width="880">
+  <br>
+  <sub>Illustration, not a measurement: every test takes exactly as long in both runs.
+  hottest wins on everything around them.</sub>
+</p>
+
 You make a small change, run `flutter test`, and wait. Most of that wait isn't your assertions — it's the runner booting a fresh `flutter_tester` process for every file, recompiling packages that didn't change, re-bundling unchanged assets, and letting one slow test file stall the rest of your CPU.
 
 `hottest` is a drop-in replacement for `flutter test` and `dart test` that strips out that overhead without touching your tests or `pubspec.yaml`. Across real open-source Flutter apps, reruns typically finish **3–4× faster** — and on a 50,000-test suite like `lotti`, a 25-minute run drops to **about 2 minutes**.
