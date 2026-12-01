@@ -16,6 +16,7 @@ class CpuProfiler {
   final String _isolateId;
   final Map<String, int> self = {};
   final Map<String, int> inclusive = {};
+  final Map<String, Map<String, int>> callers = {};
   int total = 0;
 
   static Future<CpuProfiler> start(VmService service, String isolateId) async {
@@ -37,6 +38,10 @@ class CpuProfiler {
           continue;
         }
         self.update(names[stack.first], (v) => v + 1, ifAbsent: () => 1);
+        for (var k = 0; k + 1 < stack.length; k++) {
+          final m = callers.putIfAbsent(names[stack[k]], () => {});
+          m.update(names[stack[k + 1]], (v) => v + 1, ifAbsent: () => 1);
+        }
         for (final name in {for (final i in stack) names[i]}) {
           inclusive.update(name, (v) => v + 1, ifAbsent: () => 1);
         }
@@ -50,7 +55,7 @@ class CpuProfiler {
     await _drain();
     File(path)
       ..parent.createSync(recursive: true)
-      ..writeAsStringSync(jsonEncode({'total': total, 'self': self, 'inclusive': inclusive}));
+      ..writeAsStringSync(jsonEncode({'total': total, 'self': self, 'inclusive': inclusive, 'callers': callers}));
   }
 }
 
