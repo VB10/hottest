@@ -27,8 +27,6 @@ curl -fsSL https://raw.githubusercontent.com/passsy/hottest/main/install.sh | sh
 irm https://raw.githubusercontent.com/passsy/hottest/main/install.ps1 | iex
 ```
 
-*(The first binary release is still to come — until then, [install from a checkout](#install) in two lines.)*
-
 ```bash
 cd my_flutter_app
 hottest                             # run everything in test/
@@ -153,9 +151,12 @@ On Windows, in PowerShell:
 irm https://raw.githubusercontent.com/passsy/hottest/main/install.ps1 | iex
 ```
 
-The installer downloads the native binary from the latest GitHub release into `~/.hottest/bin`, verifies it against `SHA256SUMS`, and adds it to your `PATH`. Run it again to update, or set `HOTTEST_VERSION=0.2.0` to pin a version. *(The first release is still to come — until then, install from a checkout below.)*
+The installer downloads the native binary from the latest GitHub release into `~/.hottest/bin`, verifies it against `SHA256SUMS`, and adds it to your `PATH`.
+Update with `hottest upgrade`, or go back to an earlier release with `hottest upgrade 0.2.0` (the installer takes `HOTTEST_VERSION=0.2.0` for the same).
+Once a day, hottest checks GitHub for a new release and mentions it after a run.
+It never updates itself, never checks on CI or without a terminal, and `HOTTEST_NO_UPDATE_CHECK=1` turns the check off.
 
-### From a checkout (today, or to hack on `hottest`)
+### From a checkout (to hack on `hottest`)
 
 Symlink `bin/hottest` so it compiles and caches a native executable in `~/.cache/hottest` (rebuilding automatically when you edit `hottest`):
 
@@ -168,7 +169,8 @@ ln -s "$PWD/bin/hottest" ~/.local/bin/hottest
 
 ### With `dart pub`
 
-Once published on pub.dev, `dart pub global activate hottest` works on every platform Dart supports — including platforms without a prebuilt release binary, like Windows on Arm. Each invocation boots a Dart VM (~0.15 s): unnoticeable on CI, slightly noticeable in a local terminal.
+`dart pub global activate hottest` works on every platform Dart supports — including platforms without a prebuilt release binary, like Windows on Arm.
+Each invocation boots a Dart VM (~0.15 s): unnoticeable on CI, slightly noticeable in a local terminal.
 
 ### Running tests
 
