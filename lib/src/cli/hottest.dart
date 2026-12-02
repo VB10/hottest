@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/cli/run_once.dart';
+import 'package:hottest/src/cli/update.dart';
 import 'package:hottest/src/cli/watch.dart';
 import 'package:hottest/src/compile/package_kernel_cache.dart';
 import 'package:hottest/src/embedded_sources.dart';
@@ -12,6 +13,7 @@ const usage = '''
 Runs the tests of a Flutter or Dart project in warm workers.
 
 Usage: hottest [options] [test/paths...]
+       hottest upgrade [version]    Install the latest release, or that one.
 
 Run it in the project, after pub get. Without paths it runs test/.
 Options take their value as --name=<value> or --name <value>, a flag turns
@@ -54,12 +56,18 @@ SDK, by default the one pub get ran with
 
   -h, --help                    Print this.
       --version                 Print the version of hottest.
+
+Once a day, hottest looks for a new release and says so after a run, not on
+CI and not with HOTTEST_NO_UPDATE_CHECK set.
 ''';
 
 Future<void> runHottest(List<String> args) async {
   if (args.contains('-h') || args.contains('--help')) {
     stdout.write(usage);
     return;
+  }
+  if (args.firstOrNull == 'upgrade') {
+    exit(await upgrade(args.sublist(1)));
   }
   try {
     final options = Options.parse(args);
@@ -91,7 +99,13 @@ Future<void> runHottest(List<String> args) async {
       await runWatch(options);
       return;
     }
-    exit(await runOnce(options));
+    final updateCheck = UpdateCheck.start();
+    final code = await runOnce(options);
+    final notice = updateCheck?.takeNotice();
+    if (notice != null) {
+      stderr.writeln(notice);
+    }
+    exit(code);
   } on UsageException catch (error) {
     stderr.writeln(error.message);
     exit(64);

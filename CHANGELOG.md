@@ -10,4 +10,6 @@
 - Replays a failed test in a fresh worker and reports tests that depend on state other tests left behind.
 - Supports sharding, randomized order, JSON and JUnit reports, and coverage.
 - Released as a native executable for macOS, Linux and Windows, installed by `install.sh` and `install.ps1`. `--version` prints the version.
+- `hottest upgrade [version]` installs the latest release, or an earlier one.
+  Once a day, hottest mentions a new release after a run, not on CI.
 - Reads the test files with the analyzer the project has, in a process of its own, so hottest itself depends on no analyzer.
