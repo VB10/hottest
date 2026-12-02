@@ -5,7 +5,7 @@ repository: https://github.com/passsy/hottest
 issue_tracker: https://github.com/passsy/hottest/issues
 topics:
   - testing
-  - flutter
+  - developer-tools
   - cli
 
 executables:
