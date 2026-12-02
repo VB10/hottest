@@ -46,6 +46,18 @@ Micro-benchmarks are easy to game, so we measured `hottest` against `flutter tes
 - **Warm:** nothing changed since the last run (the rerun before a commit).
 - **Cold:** a fresh checkout with no `build/` folder and no `hottest` caches.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="doc/benchmark-dark.png">
+  <img alt="Bar chart of flutter test vs. hottest. Rerunning the suite on an Apple M5 Max: lotti 25 min to 2 min 6 s (11.7x), plezy 2.6x, zulip 2.7x, mhabit 3.6x, wger 4.8x. On GitHub Actions with a cache: plezy 29 min to 4 min 50 s (6.1x), zulip 2.0x, wger 5.6x." src="doc/benchmark-light.png">
+</picture>
+
+The biggest gains happen on reruns, where `hottest` skips compilation and feeds tests directly to warm workers.
+A completely cold run still has to compile the suite from scratch, so expect a more modest **1.2–2.7×** speedup there.
+On CI, caching `~/.cache/hottest` between jobs lets a run start where the previous one left off (see [On CI, with a cache](#on-ci-with-a-cache)).
+
+<details>
+<summary><strong>All numbers: M1 Max, cold runs, Blacksmith runners</strong></summary>
+
 ### On a developer machine (`flutter test` → `hottest`)
 
 | App | Tests | M5 Max, warm | M5 Max, cold | M1 Max, warm | M1 Max, cold |
@@ -56,8 +68,6 @@ Micro-benchmarks are easy to game, so we measured `hottest` against `flutter tes
 | [mhabit](https://github.com/FriesI23/mhabit) | 2,669 | 60 s → **17 s** · **3.6×** | 72 s → 55 s · 1.3× | 115 s → **32 s** · **3.6×** | 132 s → 87 s · 1.5× |
 | [wger](https://github.com/wger-project/flutter) | 2,200 | 42 s → **8.7 s** · **4.8×** | 51 s → 21 s · 2.4× | 76 s → **15 s** · **5.1×** | 89 s → 33 s · 2.7× |
 | **All but lotti** | | **3.0×** | 1.4× | **4.4×** | 1.8× |
-
-The biggest gains happen on reruns, where `hottest` skips compilation and feeds tests directly to warm workers. A completely cold run still has to compile the suite from scratch, so expect a more modest **1.2–2.7×** speedup there.
 
 ### On CI (`flutter test` → `hottest`)
 
@@ -71,6 +81,8 @@ Caching `~/.cache/hottest` between jobs lets CI start where the previous run lef
 | wger | 50 s → **11 s** · **4.4×** | 71 s → 27 s · 2.6× | 110 s → **24 s** · **4.5×** | 110 s → 33 s · 3.3× | 553 s → **99 s** · **5.6×** | 541 s → 112 s · 4.8× |
 
 *(Empty cells and `lotti` on CI are still being measured; see [On CI, with a cache](#on-ci-with-a-cache) for the caching setup.)*
+
+</details>
 
 <details>
 <summary><strong>Same-parallelism numbers (tuned <code>--concurrency=N</code> vs <code>--workers=N</code>) &amp; methodology</strong></summary>
