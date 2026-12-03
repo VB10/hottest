@@ -43,20 +43,33 @@ hottest --watch --name="checkout"   # fast loop on matching tests
 
 Micro-benchmarks are easy to game, so we measured `hottest` against `flutter test` on **five open-source Flutter apps** ranging from 2,200 to 49,761 tests, each on its own pinned Flutter version. A run only counts when every test passes and both runners produce the exact same result, test by test. ([benchmark/](benchmark/README.md) has the scripts and rules to reproduce it.)
 
+- **One line changed:** a function added to the app's most-imported library file, then the whole suite (the edit-and-test loop).
 - **Warm:** nothing changed since the last run (the rerun before a commit).
 - **Cold:** a fresh checkout with no `build/` folder and no `hottest` caches.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="doc/benchmark-dark.png">
-  <img alt="Bar chart of flutter test vs. hottest. Rerunning the suite on an Apple M5 Max: lotti 25 min to 2 min 6 s (11.7x), plezy 2.6x, zulip 2.7x, mhabit 3.6x, wger 4.8x. On GitHub Actions with a cache: plezy 29 min to 4 min 50 s (6.1x), zulip 2.0x, wger 5.6x." src="doc/benchmark-light.png">
+  <img alt="Bar chart of flutter test vs. hottest. After changing one line on an Apple M5 Max: lotti 26 min to 118 s (13.1x), plezy 4.5x, zulip 2.6x, mhabit 3.1x, wger 3.8x. On GitHub Actions with a cache: plezy 29 min to 4 min 50 s (6.1x), zulip 2.0x, wger 5.6x." src="doc/benchmark-light.png">
 </picture>
 
-The biggest gains happen on reruns, where `hottest` skips compilation and feeds tests directly to warm workers.
+After an edit, `hottest` recompiles only the libraries the change reaches and feeds the tests to warm workers, instead of a new process per file.
 A completely cold run still has to compile the suite from scratch, so expect a more modest **1.2–2.7×** speedup there.
 On CI, caching `~/.cache/hottest` between jobs lets a run start where the previous one left off (see [On CI, with a cache](#on-ci-with-a-cache)).
 
 <details>
 <summary><strong>All numbers: M1 Max, cold runs, Blacksmith runners</strong></summary>
+
+### One line changed (`flutter test` → `hottest`)
+
+| App | Edited file | M5 Max |
+| --- | --- | ---: |
+| lotti | `lib/features/design_system/theme/design_tokens.dart` | 1540 s → **118 s** · **13.1×** |
+| plezy | `lib/services/settings_service.dart` | 128 s → **28 s** · **4.5×** |
+| zulip | `lib/api/model/model.dart` | 30 s → **12 s** · **2.6×** |
+| mhabit | `lib/common/consts.dart` | 62 s → **20 s** · **3.1×** |
+| wger | `lib/core/consts.dart` | 41 s → **11 s** · **3.8×** |
+
+*Median of 2 runs (`lotti` 1 run) on hottest `b936985`, the `edit` scenario of [benchmark/run.dart](benchmark/run.dart).*
 
 ### On a developer machine (`flutter test` → `hottest`)
 
