@@ -15,9 +15,9 @@
   hottest wins on everything around them.</sub>
 </p>
 
-You make a small change, run `flutter test`, and wait. Most of that wait isn't your assertions — it's the runner booting a fresh `flutter_tester` process for every file, recompiling packages that didn't change, re-bundling unchanged assets, and letting one slow test file stall the rest of your CPU.
+Most of the time spent waiting on `flutter test` has nothing to do with your assertions. The runner boots a fresh `flutter_tester` process for every file, recompiles packages that did not change, re-bundles unchanged assets, and lets a single slow test file stall the rest of your CPU.
 
-`hottest` is a drop-in replacement for `flutter test` and `dart test` that strips out that overhead without touching your tests or `pubspec.yaml`. Across real open-source Flutter apps, reruns typically finish **3–4× faster** — and on a 50,000-test suite like `lotti`, a 25-minute run drops to **about 2 minutes**.
+`hottest` is a drop-in replacement for `flutter test` and `dart test` that cuts out that overhead without touching your tests or `pubspec.yaml`. Across real open-source Flutter apps, reruns finish **3–4× faster**, and on a 50,000-test suite like `lotti`, a 25-minute run drops to **about 2 minutes**.
 
 ```bash
 # macOS & Linux
@@ -41,7 +41,7 @@ hottest --watch --name="checkout"   # fast loop on matching tests
 
 ## Real apps, real numbers
 
-Micro-benchmarks are easy to game, so we measured `hottest` against `flutter test` on **five open-source Flutter apps** ranging from 2,200 to 49,761 tests — each on its own pinned Flutter version. A run only counts when every test passes and both runners produce the exact same result, test by test. ([benchmark/](benchmark/README.md) has the scripts and rules to reproduce it.)
+Micro-benchmarks are easy to game, so we measured `hottest` against `flutter test` on **five open-source Flutter apps** ranging from 2,200 to 49,761 tests, each on its own pinned Flutter version. A run only counts when every test passes and both runners produce the exact same result, test by test. ([benchmark/](benchmark/README.md) has the scripts and rules to reproduce it.)
 
 - **Warm:** nothing changed since the last run (the rerun before a commit).
 - **Cold:** a fresh checkout with no `build/` folder and no `hottest` caches.
@@ -71,7 +71,7 @@ On CI, caching `~/.cache/hottest` between jobs lets a run start where the previo
 
 ### On CI (`flutter test` → `hottest`)
 
-Caching `~/.cache/hottest` between jobs lets CI start where the previous run left off — even on constrained 2-vCPU GitHub Actions runners (where `flutter test` runs one file at a time by default):
+Caching `~/.cache/hottest` between jobs lets CI start where the previous run left off, even on constrained 2-vCPU GitHub Actions runners (where `flutter test` runs one file at a time by default):
 
 | App | Blacksmith 16 vCPU, cached | Blacksmith 16 vCPU, cold | Blacksmith 4 vCPU, cached | Blacksmith 4 vCPU, cold | GitHub Actions, cached | GitHub Actions, cold |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -102,7 +102,7 @@ By default, `flutter test` uses half your logical CPUs while `hottest` uses 3 wo
 
 - **Machines:** Apple M5 Max (18 logical CPUs, 64 GiB, macOS 26.5), Apple M1 Max (10 logical CPUs, 32 GiB), Blacksmith `blacksmith-16vcpu-ubuntu-2404` and `blacksmith-4vcpu-ubuntu-2404`, GitHub Actions `ubuntu-latest` (2 vCPUs).
 - **hottest commits:** `48268b6` (same parallelism), `7390b4e` (defaults), `1811d4b` (`lotti` on M1 Max), `3964555` (`mhabit` on CI, after fixing a native-library rebuild on Linux).
-- **Apps & Flutter versions:** `lotti@f2218ea` on 3.47.9 (with `--exclude-tags=eval-live`, matching its CI), `plezy@b3d4e66` on 3.47.1, `zulip@c0bbf76` on its pinned commit `a29b620`, `mhabit@d54493c` on 3.47.9, `wger@6fc0158` on 3.50.1 — installed via [puro2](https://puro2.phntm.xyz).
+- **Apps & Flutter versions:** `lotti@f2218ea` on 3.47.9 (with `--exclude-tags=eval-live`, matching its CI), `plezy@b3d4e66` on 3.47.1, `zulip@c0bbf76` on its pinned commit `a29b620`, `mhabit@d54493c` on 3.47.9, `wger@6fc0158` on 3.50.1, installed via [puro2](https://puro2.phntm.xyz).
 - **Method:** [benchmark/run.dart](benchmark/run.dart), following [benchmark/README.md](benchmark/README.md). Runners alternate with nothing else running, and `hottest` starts from an empty cache directory.
 - **Not included:** apps whose tests already flake under `flutter test` itself, and apps whose suites require `--isolate-files`.
 
@@ -115,19 +115,19 @@ By default, `flutter test` uses half your logical CPUs while `hottest` uses 3 wo
 Instead of changing how you write tests, `hottest` changes how the runner spends its time:
 
 ### 1. Warm workers and work stealing
-`flutter test` starts a new `flutter_tester` OS process for every single test file — and leaves one long file stuck on one core while the rest of your machine sits idle.
+`flutter test` starts a new `flutter_tester` OS process for every single test file, leaving one long file stuck on one core while the rest of your machine sits idle.
 
 `hottest` starts as a native executable (no `flutter` CLI boot lag), keeps a small pool of warm `flutter_tester` and Dart VM workers alive, and resets Flutter's test state between files. Using timings from earlier runs, it launches the **failed files first** (so you see red immediately), starts the **longest files first**, and **moves remaining tests off a slow running file onto any worker that finishes early**.
 
 ### 2. Incremental compilation and two-tier kernel caching
-Instead of compiling each test file separately, `hottest` builds one combined entrypoint and compiles incrementally from the previous kernel — or skips compilation altogether when nothing changed. Test assets are bundled in parallel, and only when `pubspec.yaml`, `pubspec.lock`, or an asset changes.
+Instead of compiling each test file separately, `hottest` builds one combined entrypoint and compiles incrementally from the previous kernel, or skips compilation altogether when nothing changed. Test assets are bundled in parallel, and only when `pubspec.yaml`, `pubspec.lock`, or an asset changes.
 
 Kernels live in `~/.cache/hottest`:
 - **Per-checkout kernel** (`~/.cache/hottest/kernel`), keyed by checkout path, SDK, compile flags, and `pubspec.lock`. Files keep their real paths just like `flutter test`, so tests that inspect stack frames or `Platform.script` work as expected.
 - **Per-package kernels** (`~/.cache/hottest/packages`), so a `pubspec.lock` update, a new `git worktree`, or a clone into a fresh folder still skips recompiling unchanged packages and compiles only your code.
 
 ### 3. Hot-reloading `--watch` mode
-Keep `hottest --watch` running while you code. Both the compiler and the workers stay alive — save a file in your project, a path dependency, the pub cache, or even the Flutter SDK, and `hottest` compiles just the diff and **hot-reloads it straight into the running workers**. If a change can't safely hot-reload (like a modified `final` initializer), the workers restart automatically.
+Keep `hottest --watch` running while you code. Both the compiler and the workers stay alive. Save a file in your project, a path dependency, the pub cache, or even the Flutter SDK, and `hottest` compiles just the diff and **hot-reloads it straight into the running workers**. If a change can't safely hot-reload (like a modified `final` initializer), the workers restart automatically.
 
 ---
 
@@ -138,7 +138,7 @@ Reusing warm workers across files comes with one real trade-off: a test can see 
 `hottest` handles it without making you rewrite your suite first:
 
 - **Automatic isolated replay:** Whenever a test fails, `hottest` replays it in a fresh worker. If it passes there, your run still passes, `hottest` marks it flaky and names the test that ran right before it, and that file gets its own dedicated worker from then on. *(A cold first run hasn't learned those files yet, which is another reason cold runs gain less.)*
-- **Find leaks proactively:** Run `hottest --check-static-state` to report static fields and shared test variables mutated across your suite. To inspect your tests accurately, `hottest` uses whatever `analyzer` (5+) your project already depends on — or fetches one once if your project doesn't have one.
+- **Find leaks proactively:** Run `hottest --check-static-state` to report static fields and shared test variables mutated across your suite. To inspect your tests accurately, `hottest` uses whatever `analyzer` (5+) your project already depends on, or fetches one once if your project doesn't have one.
 - **Strict isolation anytime:** Pass `--isolate-files` to give every file a fresh worker like `flutter test` while still keeping `hottest`'s kernel caches. Suites built around app-wide singletons (like `GetIt` registered in a test's `main()`) will want this until those tests clean up after themselves.
 
 ### Compatibility
@@ -177,11 +177,11 @@ dart pub get
 ln -s "$PWD/bin/hottest" ~/.local/bin/hottest
 ```
 
-*(Prefer this over `dart pub global activate --source path .`, which recompiles from source on every run — about 5 seconds per start.)*
+*(Prefer this over `dart pub global activate --source path .`, which recompiles from source on every run and adds about 5 seconds per start.)*
 
 ### With `dart pub`
 
-`dart pub global activate hottest` works on every platform Dart supports — including platforms without a prebuilt release binary, like Windows on Arm.
+`dart pub global activate hottest` works on every platform Dart supports, including platforms without a prebuilt release binary like Windows on Arm.
 Each invocation boots a Dart VM (~0.15 s): unnoticeable on CI, slightly noticeable in a local terminal.
 
 ### Running tests
