@@ -35,7 +35,7 @@ hottest --watch --name="checkout"   # fast loop on matching tests
 ```
 
 > [!NOTE]
-> `hottest` is an experiment showing how fast Flutter and Dart test runs can feel once per-file process startup, redundant compilation, and single-core stragglers are gone. The long-term hope is that the best ideas here end up in `flutter test` and `dart test` themselves.
+> `hottest` started as an experiment, but it is production-ready and built for real suites and CI today. The goal is to prove these ideas in practice so the Flutter and Dart teams can bring the best of them directly into `flutter test` and `dart test`.
 
 ---
 
