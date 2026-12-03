@@ -46,7 +46,13 @@ class PackageKernels {
         for (final MapEntry(key: name, value: node) in graph.entries)
           name: PackageNode(version: node.version, dependencies: node.dependencies, files: unpinned[name] ?? ''),
       };
-      final compile = [sdk.frontendServer, ...compileFlags(sdk, options)].join(' ');
+      final compile = [
+        sdk.frontendServer,
+        ...compileFlags(sdk, options),
+        // Kernels cached before their lists came from the depfile can list
+        // libraries they lack.
+        'lists from the depfile',
+      ].join(' ');
       final roots = {...(json['roots'] as List? ?? const []).cast<String>()};
       return PackageKernels._(
         Directory('$cacheRoot/packages'),
@@ -119,6 +125,23 @@ class PackageKernels {
     return File('${_directory.path}/$name-${_keys[name]}-${stableHash(libraries.toList()..sort())}.unreached');
   }
 
+  /// Marks that a fill found a cached kernel holding all the program reaches
+  /// of [name], though its sources list [libraries]: those of the kernel it
+  /// started from too. Holds the name of that kernel, and counts only while
+  /// it is cached.
+  File _coveredMarker(String name, Set<String> libraries) {
+    return File('${_directory.path}/$name-${_keys[name]}-${stableHash(libraries.toList()..sort())}.covered');
+  }
+
+  bool _isCoveredByMarker(String name, Set<String> libraries) {
+    try {
+      final kernel = _coveredMarker(name, libraries).readAsStringSync();
+      return File('${_directory.path}/$kernel').existsSync();
+    } on FileSystemException {
+      return false;
+    }
+  }
+
   /// Caches the kernels of the packages in [sources] that no cached kernel
   /// covers, from a compile of the whole program split by package.
   ///
@@ -147,11 +170,17 @@ class PackageKernels {
     return used;
   }
 
-  /// The packages of [used] that no cached kernel covers.
+  /// The packages of [used] that no cached kernel holds.
+  ///
+  /// The sources of a compile seeded from another program's kernel name that
+  /// program's libraries too, so a program can look uncovered when one
+  /// kernel holds all it reaches. A fill then finds out, see
+  /// [_coveredMarker], and the next run with the same sources skips it.
   Set<String> _missing(Map<String, Set<String>> used) {
     return {
       for (final MapEntry(key: name, value: libraries) in used.entries)
         if (!_variantsOf(name).any((kernel) => librariesOf(kernel).containsAll(libraries)) &&
+            !_isCoveredByMarker(name, libraries) &&
             !_unreachedMarker(name, libraries).existsSync())
           name,
     };
@@ -174,6 +203,8 @@ class PackageKernels {
         packageConfigPath,
         '--output-dill',
         '${temporary.path}/program.dill',
+        '--depfile',
+        '${temporary.path}/program.dill.d',
         entry.path,
       ];
       final ProcessResult result;
@@ -189,6 +220,10 @@ class PackageKernels {
         stderr.writeln('Could not cache the kernels of ${missing.length} packages:\n$output');
         return;
       }
+      // What this compile reached, which its kernels hold. The sources of the
+      // tests' compile can list more: it keeps the libraries of the kernels
+      // it started from, which this compile does not.
+      final reached = _used(depfileInputs(File('${temporary.path}/program.dill.d')));
       for (final name in missing) {
         final kernel = File('${temporary.path}/program.dill-$name.dilp');
         if (!kernel.existsSync()) {
@@ -198,7 +233,21 @@ class PackageKernels {
           _unreachedMarker(name, used[name]!).createSync();
           continue;
         }
-        final libraries = used[name]!.toList()..sort();
+        final reachedLibraries = reached[name];
+        if (reachedLibraries == null) {
+          // A kernel whose libraries the depfile does not name, a list could
+          // claim what it lacks.
+          continue;
+        }
+        final covering = _variantsOf(name).where((it) => librariesOf(it).containsAll(reachedLibraries)).firstOrNull;
+        if (covering != null) {
+          // Cached already, the sources named more than the program reaches.
+          // The newest is the one the next checkout starts from.
+          covering.setLastModifiedSync(DateTime.now());
+          _coveredMarker(name, used[name]!).writeAsStringSync(covering.uri.pathSegments.last);
+          continue;
+        }
+        final libraries = reachedLibraries.toList()..sort();
         final target = '${_directory.path}/$name-${_keys[name]}-${stableHash(libraries)}.dilp';
         // The list first, a kernel without one would count as empty.
         File('${kernel.path}.libraries').writeAsStringSync(libraries.join('\n'));
@@ -244,6 +293,32 @@ String? unpinnedFiles(Sdk sdk, PackageConfig config, String name) {
         stableHash([file.path.substring(lib.path.length), String.fromCharCodes(file.readAsBytesSync())]),
   ]..sort();
   return stableHash(files);
+}
+
+/// The files a compile read, from its depfile `<output>: <input> <input>`,
+/// which escapes a space in a path with a backslash.
+List<String> depfileInputs(File depfile) {
+  final content = depfile.readAsStringSync();
+  final inputs = content.substring(content.indexOf(': ') + 2).trimRight();
+  final paths = <String>[];
+  final path = StringBuffer();
+  for (var i = 0; i < inputs.length; i++) {
+    final char = inputs[i];
+    if (char == r'\' && i + 1 < inputs.length && (inputs[i + 1] == ' ' || inputs[i + 1] == r'\')) {
+      path.write(inputs[++i]);
+    } else if (char == ' ') {
+      if (path.isNotEmpty) {
+        paths.add(path.toString());
+        path.clear();
+      }
+    } else {
+      path.write(char);
+    }
+  }
+  if (path.isNotEmpty) {
+    paths.add(path.toString());
+  }
+  return paths;
 }
 
 /// The libraries a cached package kernel holds.
