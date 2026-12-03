@@ -12,4 +12,5 @@
 - Released as a native executable for macOS, Linux and Windows, installed by `install.sh` and `install.ps1`. `--version` prints the version.
 - `hottest upgrade [version]` installs the latest release, or an earlier one.
   Once a day, hottest mentions a new release after a run, not on CI.
+- `hottest cache` shows the kernel cache, `hottest cache clean` deletes it, `hottest cache max-size` limits it, 5 GB by default.
 - Reads the test files with the analyzer the project has, in a process of its own, so hottest itself depends on no analyzer.

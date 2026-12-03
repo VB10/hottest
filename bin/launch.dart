@@ -10,12 +10,15 @@ Future<void> main(List<String> args) async {
   final hottestRoot = File.fromUri(Platform.script).parent.parent.path;
   final version = Platform.version.split(' ').first;
   final home = Platform.environment['HOME'] ?? Directory.systemTemp.path;
+  // Like cacheRoot, which this file does not import to compile fast.
+  final xdg = Platform.environment['XDG_CACHE_HOME'] ?? '';
+  final cache = xdg.isEmpty ? '$home/.cache' : xdg;
   exit(
     await runHottestSnapshot(
       dart: Platform.resolvedExecutable,
       hottestRoot: hottestRoot,
       packages: '$hottestRoot/.dart_tool/package_config.json',
-      snapshot: File('$home/.cache/hottest/dart-$version/hottest.dill'),
+      snapshot: File('$cache/hottest/dart-$version/hottest.dill'),
       args: args,
     ),
   );

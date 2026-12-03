@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:hottest/src/cli/cache.dart';
 import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/cli/run_once.dart';
 import 'package:hottest/src/cli/update.dart';
@@ -14,6 +15,8 @@ Runs the tests of a Flutter or Dart project in warm workers.
 
 Usage: hottest [options] [test/paths...]
        hottest upgrade [version]    Install the latest release, or that one.
+       hottest cache [clean | max-size [size]]
+                                    Show, delete or limit the kernel cache.
 
 Run it in the project, after pub get. Without paths it runs test/.
 Options take their value as --name=<value> or --name <value>, a flag turns
@@ -68,6 +71,9 @@ Future<void> runHottest(List<String> args) async {
   }
   if (args.firstOrNull == 'upgrade') {
     exit(await upgrade(args.sublist(1)));
+  }
+  if (args.firstOrNull == 'cache') {
+    exit(cacheCommand(args.sublist(1)));
   }
   try {
     final options = Options.parse(args);

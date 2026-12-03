@@ -82,6 +82,16 @@ String packageName() {
 
 /// Where hottest caches kernels across checkouts.
 String get cacheRoot {
-  final home = Platform.environment['HOME'] ?? Directory.systemTemp.path;
-  return '${Platform.environment['XDG_CACHE_HOME'] ?? '$home/.cache'}/hottest';
+  final env = Platform.environment;
+  final xdg = env['XDG_CACHE_HOME'];
+  // Empty counts as unset, like `${XDG_CACHE_HOME:-...}` in bin/hottest.
+  if (xdg != null && xdg.isNotEmpty) {
+    return '$xdg/hottest';
+  }
+  // Only Git Bash sets HOME on Windows, and Windows cleans its temp folder.
+  final localAppData = env['LOCALAPPDATA'];
+  if (Platform.isWindows && localAppData != null) {
+    return '$localAppData/hottest';
+  }
+  return '${env['HOME'] ?? Directory.systemTemp.path}/.cache/hottest';
 }

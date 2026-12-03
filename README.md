@@ -203,7 +203,9 @@ Standard flags match `flutter test` and `dart test`: `--total-shards`, `--shard-
 
 ## On CI, with a cache
 
-Without a cache, every CI job is a cold run. Cache `~/.cache/hottest` (or `$XDG_CACHE_HOME/hottest` if set) between runs to preserve the last compiled kernel, per-package kernels, and test timings. `hottest` prunes the cache automatically (keeping the 4 newest kernels and up to 4 GB of package kernels, LRU). Per-file isolation history stays in `build/hottest` and isn't cached, so CI re-learns it on each run.
+Without a cache, every CI job is a cold run. Cache `~/.cache/hottest` (or `$XDG_CACHE_HOME/hottest` if set) between runs to preserve the last compiled kernel, per-package kernels, and test timings. `hottest` prunes the cache automatically: it keeps the 4 newest project kernels, and drops the least recently used package kernels when the cache grows past 5 GB.
+`hottest cache` shows its size, `hottest cache max-size 2GB` sets another limit, and `hottest cache clean` deletes it.
+On Windows the cache is in `%LOCALAPPDATA%\hottest`. Per-file isolation history stays in `build/hottest` and isn't cached, so CI re-learns it on each run.
 
 ```yaml
 jobs:
