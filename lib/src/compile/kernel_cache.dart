@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'dart:ffi';
 import 'dart:io';
 import 'package:hottest/src/cli/cache.dart';
 import 'package:hottest/src/cli/options.dart';
@@ -30,7 +32,7 @@ class KernelCache {
     }
     try {
       dill.parent.createSync(recursive: true);
-      _file.copySync(dill.path);
+      cloneOrCopy(_file, dill.path);
       return true;
     } on FileSystemException {
       return false;
@@ -93,7 +95,7 @@ class KernelCache {
       // Another run may read the cache meanwhile, so it only ever sees a
       // complete file.
       final temporary = File('${_file.path}.$pid');
-      dill.copySync(temporary.path);
+      cloneOrCopy(dill, temporary.path);
       temporary.renameSync(_file.path);
       keepNewestKernels(_file.parent, 4);
       _stored = true;
@@ -131,4 +133,60 @@ String kernelCachePath(Sdk sdk, Options options) {
     if (lockfile.existsSync()) lockfile.readAsStringSync(),
   ]);
   return '$cacheRoot/kernel/$key.dill';
+}
+
+/// Copies [from] to [to], which must not exist yet. On APFS the copy shares
+/// the blocks of [from] until either is written, a kernel takes a few hundred
+/// megabytes in each checkout otherwise.
+void cloneOrCopy(File from, String to) {
+  final clonefile = _clonefile;
+  if (clonefile != null) {
+    final source = _cString(from.path);
+    final target = _cString(to);
+    try {
+      // CLONE_ACL keeps the ACL of [from], as File.copySync does.
+      if (source != nullptr && target != nullptr && clonefile(source, target, _cloneAcl) == 0) {
+        return;
+      }
+    } finally {
+      _free(source);
+      _free(target);
+    }
+  }
+  // Another file system, another volume, or [to] exists.
+  from.copySync(to);
+}
+
+/// `clonefile` of macOS, which copies on write on APFS.
+final int Function(Pointer<Uint8> src, Pointer<Uint8> dst, int flags)? _clonefile = () {
+  if (!Platform.isMacOS) {
+    return null;
+  }
+  return DynamicLibrary.process().lookupFunction<
+    Int32 Function(Pointer<Uint8>, Pointer<Uint8>, Uint32),
+    int Function(Pointer<Uint8>, Pointer<Uint8>, int)
+  >('clonefile');
+}();
+
+final Pointer<Uint8> Function(int size) _malloc = DynamicLibrary.process()
+    .lookupFunction<Pointer<Uint8> Function(IntPtr), Pointer<Uint8> Function(int)>('malloc');
+
+final void Function(Pointer<Uint8> pointer) _free = DynamicLibrary.process()
+    .lookupFunction<Void Function(Pointer<Uint8>), void Function(Pointer<Uint8>)>('free');
+
+/// `CLONE_ACL` of `<sys/clonefile.h>`.
+const _cloneAcl = 0x0004;
+
+/// [string] NUL terminated in memory from malloc, for [_free], or
+/// [nullptr] when malloc has none.
+Pointer<Uint8> _cString(String string) {
+  final bytes = utf8.encode(string);
+  final pointer = _malloc(bytes.length + 1);
+  if (pointer == nullptr) {
+    return pointer;
+  }
+  pointer.asTypedList(bytes.length + 1)
+    ..setAll(0, bytes)
+    ..[bytes.length] = 0;
+  return pointer;
 }

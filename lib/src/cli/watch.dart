@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/compile/frontend_server.dart';
+import 'package:hottest/src/compile/kernel_cache.dart';
 import 'package:hottest/src/progress.dart';
 import 'package:hottest/src/project/build_hooks.dart';
 import 'package:hottest/src/project/package_config.dart';
@@ -236,7 +237,7 @@ Future<({String? filter, bool restart})> watchSession(
         }
         compiler.accept();
         final copy = File('${dill.path}.reload-${hotReloads.length}.dill');
-        File(delta).copySync(copy.path);
+        cloneOrCopy(File(delta), copy.path);
         hotReloads.add(copy.path);
         compiled.addAll(contents);
         final redeclared = await pool.redeclare();
