@@ -24,6 +24,18 @@ import 'package:hottest/src/run/shared_set_ups.dart';
 import 'package:hottest/src/test_report.dart';
 
 Future<int> runOnce(Options options) async {
+  // Until the first test runs, which can take a while on a cold start.
+  final status = StatusLine(stdout);
+  try {
+    return await _runOnce(options, status);
+  } finally {
+    // An error that ends the run gets a line of its own, and the line's
+    // timer no longer keeps the process alive.
+    status.clear();
+  }
+}
+
+Future<int> _runOnce(Options options, StatusLine status) async {
   final total = Stopwatch()..start();
   // Hottest itself lives in the cache too, the kernels only after a run.
   // Before this run stores its own, see where it fills the package kernels.
@@ -39,6 +51,7 @@ Future<int> runOnce(Options options) async {
   unawaited(assetsRebuilt.then((_) {}, onError: (_) {}));
 
   final hooks = Stopwatch()..start();
+  status.show('running build hooks');
   try {
     await runBuildHooks(sdk);
   } catch (_) {
@@ -51,8 +64,10 @@ Future<int> runOnce(Options options) async {
   }
 
   var phase = Stopwatch()..start();
+  status.show('finding the test files');
   final testFiles = selectTestFiles(options);
   if (testFiles.isEmpty) {
+    status.clear();
     await assetsRebuilt.then((_) {}, onError: (_) {});
     stderr.writeln('No test files to run, test files end with _test.dart.');
     return 1;
@@ -90,6 +105,7 @@ Future<int> runOnce(Options options) async {
   Future<void>? cachingPackages;
   if (!upToDate) {
     compileLabel = 'compile';
+    status.show('compiling ${testFiles.length} test files');
     final packageKernels = PackageKernels.load(sdk, options);
     if (!dill.existsSync()) {
       if (kernelCache.restore(dill)) {
@@ -126,13 +142,17 @@ Future<int> runOnce(Options options) async {
   phases[compileLabel] = phase.elapsedMilliseconds;
 
   phase = Stopwatch()..start();
+  status.show('bundling assets');
   final bundled = await assetsRebuilt;
   phases[bundled ? 'assets (parallel)' : 'assets (cached)'] = assetsPhase.elapsedMilliseconds;
   phases['wait for assets'] = phase.elapsedMilliseconds;
 
   phase = Stopwatch()..start();
+  status.show('starting workers');
   final pool = Pools(sdk, dill, options, testFiles);
   final names = await pool.start();
+  status.clear();
+  pool.reportBindings();
   broken = {...broken, ...pool.undeclarable};
   phases['workers ready'] = phase.elapsedMilliseconds;
 
@@ -186,7 +206,9 @@ Future<int> runOnce(Options options) async {
   }
   if (cachingPackages != null) {
     phase = Stopwatch()..start();
+    status.show('caching the package kernels for the next checkout');
     await cachingPackages;
+    status.clear();
     phases['cache packages'] = phase.elapsedMilliseconds;
   }
   reportFailures(names, results);

@@ -39,6 +39,10 @@ abstract interface class Progress {
   /// A line that stays, like a failure.
   void message(String line);
 
+  /// What the run waits for while no test runs, null once it is done.
+  /// Each pool of workers calls it, the last one done ends the wait.
+  void waiting(String? what);
+
   /// The run ended. The live view disappears, the summary follows.
   void done();
 }
@@ -107,7 +111,8 @@ String quoteTestName(String name) => '"$name"';
 /// each [slowAfter] after that, so a CI log that ends in a timeout names the
 /// test that hangs.
 class DotProgress implements Progress {
-  DotProgress(this._out, {this.now = DateTime.now, this.slowAfter = const Duration(seconds: 30)});
+  DotProgress(this._out, {this.now = DateTime.now, this.slowAfter = const Duration(seconds: 30)})
+    : _waiting = StatusLine(_out, live: false);
 
   final IOSink _out;
 
@@ -119,6 +124,7 @@ class DotProgress implements Progress {
   /// The test each worker runs.
   final Map<WorkerId, _SlowTest> _running = {};
   Timer? _timer;
+  final StatusLine _waiting;
 
   @override
   void queued(PoolId pool, int count, Duration expected, int workers) {}
@@ -169,6 +175,18 @@ class DotProgress implements Progress {
   @override
   void stopped(WorkerId worker) => _running.remove(worker);
 
+  int _waiters = 0;
+
+  @override
+  void waiting(String? what) {
+    _waiters += what == null ? -1 : 1;
+    if (what != null) {
+      _waiting.show(what);
+    } else if (_waiters == 0) {
+      _waiting.clear();
+    }
+  }
+
   @override
   void message(String line) {
     if (_wroteDots) {
@@ -181,10 +199,94 @@ class DotProgress implements Progress {
   @override
   void done() {
     _timer?.cancel();
+    _waiting.clear();
     if (_wroteDots) {
       _out.writeln();
     }
   }
+}
+
+/// What hottest does before the first test runs, like compiling.
+///
+/// In an interactive terminal a spinner line that redraws in place, with
+/// the time the step takes so far. Elsewhere a step gets a line of its own
+/// once it takes [quietFor], so a fast run stays quiet and a log that ends
+/// in a timeout says what hottest waited for.
+class StatusLine {
+  StatusLine(this._out, {bool? live, this.quietFor = const Duration(seconds: 2)})
+    : _live = live ?? isInteractiveTerminal();
+
+  final IOSink _out;
+  final bool _live;
+  final Duration quietFor;
+  final Stopwatch _took = Stopwatch();
+  String? _what;
+  Timer? _timer;
+  bool _drawn = false;
+  bool _printed = false;
+
+  /// Shows [what] until the next step or [clear].
+  void show(String what) {
+    _active = this;
+    _what = what;
+    _took
+      ..reset()
+      ..start();
+    _printed = false;
+    _timer ??= Timer.periodic(const Duration(milliseconds: 80), (_) => tick());
+    tick();
+  }
+
+  /// Removes the line, before other output or the first test.
+  void clear() {
+    if (identical(_active, this)) {
+      _active = null;
+    }
+    _timer?.cancel();
+    _timer = null;
+    _what = null;
+    if (_drawn) {
+      _out.write('\r\x1B[2K');
+      _drawn = false;
+    }
+  }
+
+  /// Erases the line for output in between, the next tick draws it again.
+  void _interrupt() {
+    if (_drawn) {
+      _out.write('\r\x1B[2K');
+      _drawn = false;
+    }
+  }
+
+  /// Draws the line, or prints it once the step took [quietFor].
+  void tick() {
+    final what = _what;
+    if (what == null) {
+      return;
+    }
+    final took = _took.elapsed;
+    if (_live) {
+      final frame = _spinner[(took.inMilliseconds ~/ 80) % _spinner.length];
+      final width = stdout.hasTerminal ? stdout.terminalColumns : 100;
+      final line = truncate(' $_cyan$frame$_reset $what  $_dim${formatDuration(took)}$_reset', width - 1);
+      _out.write('\r\x1B[2K$line');
+      _drawn = true;
+    } else if (!_printed && took >= quietFor) {
+      _printed = true;
+      _out.writeln('$what…');
+    }
+  }
+}
+
+/// The status line on screen, which [warn] steps around.
+StatusLine? _active;
+
+/// Writes [line] to stderr on a line of its own, also while a [StatusLine]
+/// is drawn.
+void warn(String line) {
+  _active?._interrupt();
+  stderr.writeln(line);
 }
 
 /// A progress bar and one line per worker with the test it runs, redrawn in
@@ -245,6 +347,18 @@ class LiveProgress implements Progress {
   @override
   void stopped(WorkerId worker) => state.running.remove(_labels[worker]);
 
+  int _waiters = 0;
+
+  @override
+  void waiting(String? what) {
+    _waiters += what == null ? -1 : 1;
+    if (what != null) {
+      state.waiting = what;
+    } else if (_waiters == 0) {
+      state.waiting = null;
+    }
+  }
+
   @override
   void message(String line) {
     _clear();
@@ -303,6 +417,9 @@ class LiveState {
 
   /// What each worker runs, by its label.
   final Map<int, RunningTest> running = {};
+
+  /// What the run waits for while no test runs.
+  String? waiting;
 
   int get done => passed + failed + skipped;
 
@@ -422,6 +539,10 @@ List<String> renderLiveView(
   }
   if (running.length > maxWorkerLines) {
     lines.add('$_dim   and ${running.length - maxWorkerLines} more$_reset');
+  }
+  final waiting = state.waiting;
+  if (running.isEmpty && waiting != null) {
+    lines.add(truncate(' $_cyan$frame$_reset $_dim$waiting$_reset', width));
   }
   return lines;
 }
