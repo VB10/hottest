@@ -33,7 +33,7 @@ class WorkerPool {
     this.bindingFree = false,
     this.allFiles = const [],
   }) : _nextId = firstId,
-       _firstId = firstId;
+       _id = PoolId(firstId);
 
   /// Every test file of the program, relative to `test/`, in the order the
   /// entry declares them.
@@ -81,8 +81,7 @@ class WorkerPool {
   /// tests left.
   final FreeSlots _freeSlots;
 
-  /// Identifies the pool, its workers count up from it.
-  final int _firstId;
+  final PoolId _id;
 
   final Sdk _sdk;
   final File _dill;
@@ -125,7 +124,7 @@ class WorkerPool {
     if (files == null && allFiles.length > 1) {
       return _startSharded();
     }
-    var worker = await Worker.start(_nextId++, _sdk, _dill, _options, files, defaultBinding: findsBindings);
+    var worker = await Worker.start(WorkerId(_nextId++), _sdk, _dill, _options, files, defaultBinding: findsBindings);
     final declared = await worker.ready;
     declarations = declared.tests;
     _recordBindings([declared]);
@@ -154,7 +153,8 @@ class WorkerPool {
   Future<List<String>> _startSharded() async {
     final shards = _shard(allFiles, min(_options.workers, allFiles.length));
     var workers = await Future.wait([
-      for (final shard in shards) Worker.start(_nextId++, _sdk, _dill, _options, shard, defaultBinding: findsBindings),
+      for (final shard in shards)
+        Worker.start(WorkerId(_nextId++), _sdk, _dill, _options, shard, defaultBinding: findsBindings),
     ]);
     final declared = await Future.wait(workers.map((it) => it.ready));
     final otherBinding = {for (final it in declared) ...it.otherBinding};
@@ -316,7 +316,7 @@ class WorkerPool {
     }
     final located = await Future.wait([
       for (final chunk in chunks)
-        Worker.start(_nextId++, _sdk, _dill, _options, chunk, locate: true).then((locating) async {
+        Worker.start(WorkerId(_nextId++), _sdk, _dill, _options, chunk, locate: true).then((locating) async {
           try {
             return (await locating.ready).tests;
           } finally {
@@ -368,7 +368,15 @@ class WorkerPool {
   /// like the ones that found out which files need another one. Otherwise
   /// the first file a worker declares could leave another binding behind.
   Future<Worker> _spawn({bool locate = false, Set<String> shard = const {}}) {
-    return Worker.start(_nextId++, _sdk, _dill, _options, shard, locate: locate, defaultBinding: findsBindings);
+    return Worker.start(
+      WorkerId(_nextId++),
+      _sdk,
+      _dill,
+      _options,
+      shard,
+      locate: locate,
+      defaultBinding: findsBindings,
+    );
   }
 
   /// A fresh worker that declares only [file], like the isolate `dart test`
@@ -378,7 +386,7 @@ class WorkerPool {
     String file,
     List<String> names,
   ) async {
-    final worker = await Worker.start(_nextId++, _sdk, _dill, _options, {file});
+    final worker = await Worker.start(WorkerId(_nextId++), _sdk, _dill, _options, {file});
     await worker.ready;
     // By position in the file, as a file can declare two tests of one name.
     Future<TestResult> run(int index) {
@@ -439,18 +447,17 @@ class WorkerPool {
       ..clear()
       ..addAll(files.expand((file) => byFile[file]!));
     Duration expected(int index) => Duration(milliseconds: _history.timings[names[index]] ?? 0);
-    progress.queued(_firstId, queue.length, queue.fold(Duration.zero, (sum, index) => sum + expected(index)), slots);
+    progress.queued(_id, queue.length, queue.fold(Duration.zero, (sum, index) => sum + expected(index)), slots);
     if (_options.isolateFiles) {
       final results = await _runIsolatedFiles(names, queue, progress, expected);
       _remember(names, results);
       return results;
     }
     final results = <int, TestResult>{};
-    // Per worker the test that ran last and how many ran, to name what a
-    // test failed after.
-    final lastIn = <int, int>{};
-    final countIn = <int, int>{};
-    final ranAfter = <int, ({int? test, int count})>{};
+    // What ran in each worker so far, and in the worker of each test before
+    // it, to name what a test failed after.
+    final ranIn = <WorkerId, _RanBefore>{};
+    final ranAfter = <int, _RanBefore>{};
     // Files a worker reported to take down after their last test, in this
     // run or the one before.
     final tearingDown = {
@@ -464,7 +471,7 @@ class WorkerPool {
     };
     // The fresh worker each slot runs an own worker file in, see
     // ownWorkerFiles.
-    final ownWorkers = <int, ({String file, Worker worker})>{};
+    final ownWorkers = <int, _OwnWorker>{};
     Future<void> closeOwnWorker(int slot) async {
       final own = ownWorkers.remove(slot);
       if (own != null) {
@@ -479,8 +486,8 @@ class WorkerPool {
       }
       await closeOwnWorker(slot);
       // Without the default binding, like flutter test runs the file.
-      final worker = await Worker.start(_nextId++, _sdk, _dill, _options, {file});
-      ownWorkers[slot] = (file: file, worker: worker);
+      final worker = await Worker.start(WorkerId(_nextId++), _sdk, _dill, _options, {file});
+      ownWorkers[slot] = _OwnWorker(file, worker);
       await worker.ready;
       return worker;
     }
@@ -515,7 +522,7 @@ class WorkerPool {
     });
     for (final MapEntry(key: file, value: entry) in _history.ordered.entries) {
       if (byFile.containsKey(file)) {
-        reports.add(() => reportOrdered(file, entry['test'] as String, entry['reliesOn'] as String?, isNew: false));
+        reports.add(() => reportOrdered(file, entry.test, entry.reliesOn, isNew: false));
       }
     }
     final drives = <Future<void>>[];
@@ -683,10 +690,10 @@ class WorkerPool {
             return TestResult(limit.inMilliseconds, [hungMessage(limit)], worker.log);
           }, maxLimit: isOwn ? null : sharedLimit(_history.timings[names[index]]));
           results[index] = result;
-          ranAfter[index] = (test: lastIn[worker.id], count: countIn[worker.id] ?? 0);
+          final before = ranIn[worker.id] ?? const _RanBefore();
+          ranAfter[index] = before;
           if (!result.skipped) {
-            lastIn[worker.id] = index;
-            countIn[worker.id] = (countIn[worker.id] ?? 0) + 1;
+            ranIn[worker.id] = _RanBefore(last: index, count: before.count + 1);
           }
           // The round trip, as thousands of tiny tests take mostly that.
           // Known with the first test of the file, before it is shared.
@@ -703,7 +710,7 @@ class WorkerPool {
             name,
             result.outcome,
             Duration(milliseconds: result.ms),
-            pool: _firstId,
+            pool: _id,
             expected: expected(index),
           );
           if (hung || worker.hasExited) {
@@ -852,7 +859,7 @@ class WorkerPool {
               shared.errors,
               shared.output,
               isolationDependent: true,
-              after: ranAfter[i]?.test,
+              after: ranAfter[i]?.last,
               ranAfter: ranAfter[i]?.count ?? 0,
               worker: shared.worker,
               at: shared.at,
@@ -936,7 +943,7 @@ class WorkerPool {
     final results = <int, TestResult>{};
     final exits = <Future<void>>[];
     var next = 0;
-    Future<Worker> startFor(String file) => Worker.start(_nextId++, _sdk, _dill, _options, {file});
+    Future<Worker> startFor(String file) => Worker.start(WorkerId(_nextId++), _sdk, _dill, _options, {file});
 
     Future<void> drive() async {
       String? upcomingFile;
@@ -988,7 +995,7 @@ class WorkerPool {
             name,
             result.outcome,
             Duration(milliseconds: result.ms),
-            pool: _firstId,
+            pool: _id,
             expected: expected(index),
           );
         }
@@ -1103,3 +1110,25 @@ class WorkerPool {
   /// Kills the workers that never got ready, they ran nothing.
   Future<void> exit() => Future.wait(_workers.map((w) => w.isReady ? w.exit() : Future.sync(w.kill)));
 }
+
+/// A fresh worker that runs the tests of one [file], which needs a worker
+/// of its own, see [History.ownWorker].
+class _OwnWorker {
+  const _OwnWorker(this.file, this.worker);
+
+  final String file;
+  final Worker worker;
+}
+
+/// The tests that ran in a worker before one, see [TestResult.after].
+class _RanBefore {
+  const _RanBefore({this.last, this.count = 0});
+
+  /// The index of the test that ran last, null when none ran.
+  final int? last;
+  final int count;
+}
+
+/// Identifies a [WorkerPool] in [Progress]: the id of its first worker, from
+/// which the ids of its workers count up.
+extension type const PoolId(int value) {}
