@@ -298,6 +298,15 @@ Future<({String? filter, bool restart})> _watchSession(
 
   void onDependencies(FileSystemEvent event) {
     final name = baseName(event.path);
+    if (name == 'pubspec.yaml' || name == 'pubspec_overrides.yaml') {
+      // pub get then rewrites the package config, which restarts.
+      try {
+        checkPackageConfigCurrent(packageConfig: packageConfigPath, package: Directory.current.path);
+      } on UsageException catch (error) {
+        stdout.writeln(error.message);
+      }
+      return;
+    }
     if (name == 'pubspec.lock' || name == 'package_config.json') {
       stdout.writeln('$name changed, restarting.');
       if (!done.isCompleted) {
@@ -306,6 +315,10 @@ Future<({String? filter, bool restart})> _watchSession(
     }
   }
 
+  // In a pub workspace the package's own pubspec sits apart from the lockfile.
+  if (File(lockfilePath).absolute.parent.path != Directory.current.path) {
+    subscriptions.add(Directory.current.watch().listen(onDependencies));
+  }
   subscriptions
     ..add(File(lockfilePath).parent.watch().listen(onDependencies))
     ..add(File(packageConfigPath).parent.watch().listen(onDependencies))
