@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:hottest/src/cli/options.dart';
 import 'package:hottest/src/package_kernels.dart';
 import 'package:hottest/src/project/paths.dart';
+import 'package:yaml/yaml.dart';
 
 /// The Flutter root that `flutter --version --machine` reports.
 String flutterRootOfCommand(String argument, List<String> command) {
@@ -107,18 +108,60 @@ void checkResolvedWith(Map<dynamic, dynamic> config, String flutterRoot) {
   }
 }
 
-/// Refuses a package config that is older than a pubspec or the lockfile.
-/// A dependency added since is missing from it, and the compile fails far
-/// from the cause. flutter test runs pub get in that case, hottest never
-/// does.
-void checkPackageConfigCurrent(String packageConfig, List<String> inputs) {
-  final resolved = File(packageConfig).lastModifiedSync();
-  for (final input in inputs) {
+/// Refuses a package config that lacks a package the pubspecs or the
+/// lockfile of [package] name. The compile then fails far from the cause.
+/// flutter test runs pub get in that case, hottest never does.
+///
+/// Only a file changed after the package config is read. pub leaves an
+/// unchanged package config as it is, so a newer file alone, after a branch
+/// switch, does not mean pub get has to run.
+///
+/// shortcut: compares package names only, a changed version or path of a
+/// package the config has still compiles against the old one. Compare the
+/// lockfile's versions with the config's root URIs when that bites.
+void checkPackageConfigCurrent({required String packageConfig, required String package}) {
+  final config = File(packageConfig).absolute;
+  final resolved = config.lastModifiedSync();
+  // In a pub workspace the lockfile and the root pubspec sit next to
+  // .dart_tool at the root, the package's own pubspec in the package.
+  final root = config.parent.parent.path;
+  final inputs = {
+    '$package/pubspec.yaml',
+    '$package/pubspec_overrides.yaml',
+    '$root/pubspec.yaml',
+    '$root/pubspec_overrides.yaml',
+    '$root/pubspec.lock',
+  };
+  final changed = inputs.where((it) => File(it).existsSync() && File(it).lastModifiedSync().isAfter(resolved));
+  if (changed.isEmpty) {
+    return;
+  }
+  final packages = ((jsonDecode(config.readAsStringSync()) as Map)['packages'] as List).cast<Map>();
+  final known = packages.map((it) => it['name'] as String).toSet();
+  for (final input in changed) {
     final file = File(input);
-    if (file.existsSync() && file.lastModifiedSync().isAfter(resolved)) {
-      throw UsageException('$input changed after the last pub get. Run pub get.');
+    for (final name in _packageNames(file)) {
+      if (!known.contains(name)) {
+        throw UsageException('$input names $name, which the package config lacks. Run pub get.');
+      }
     }
   }
+}
+
+/// The packages a pubspec, a pubspec_overrides.yaml or a lockfile names.
+Set<String> _packageNames(File file) {
+  final yaml = loadYaml(file.readAsStringSync());
+  final names = <String>{};
+  if (yaml is! Map) {
+    return names;
+  }
+  for (final section in ['dependencies', 'dev_dependencies', 'dependency_overrides', 'packages']) {
+    final packages = yaml[section];
+    if (packages is Map) {
+      names.addAll(packages.keys.cast<String>());
+    }
+  }
+  return names;
 }
 
 /// [path] with the separators of the platform. flutter test hands the tests
@@ -144,7 +187,6 @@ class Sdk {
     if (!file.existsSync()) {
       throw UsageException('No .dart_tool/package_config.json here or above, run pub get in the project first.');
     }
-    checkPackageConfigCurrent(file.path, ['pubspec.yaml', 'pubspec_overrides.yaml', lockfilePath]);
     final config = jsonDecode(file.readAsStringSync()) as Map;
     final packages = (config['packages'] as List).cast<Map>();
     // Pub of Flutter 3.19 and older records no flutterRoot, the flutter

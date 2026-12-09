@@ -92,6 +92,8 @@ Future<void> runHottest(List<String> args) async {
     }
     hottestArguments = args;
     final sdk = Sdk.locate(options.sdk);
+    // Once at startup, a watch session that restarts reports it instead.
+    checkPackageConfigCurrent(packageConfig: packageConfigPath, package: Directory.current.path);
     // Dart 3.0 and older ship only the JIT snapshot of the compiler, and
     // what hottest writes into the project needs the language of 3.3.
     final [major, minor, ...] = [...sdk.languageVersion.split('.').map(int.tryParse), null, null];
