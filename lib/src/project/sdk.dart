@@ -107,6 +107,20 @@ void checkResolvedWith(Map<dynamic, dynamic> config, String flutterRoot) {
   }
 }
 
+/// Refuses a package config that is older than a pubspec or the lockfile.
+/// A dependency added since is missing from it, and the compile fails far
+/// from the cause. flutter test runs pub get in that case, hottest never
+/// does.
+void checkPackageConfigCurrent(String packageConfig, List<String> inputs) {
+  final resolved = File(packageConfig).lastModifiedSync();
+  for (final input in inputs) {
+    final file = File(input);
+    if (file.existsSync() && file.lastModifiedSync().isAfter(resolved)) {
+      throw UsageException('$input changed after the last pub get. Run pub get.');
+    }
+  }
+}
+
 /// [path] with the separators of the platform. flutter test hands the tests
 /// a `Platform.executable` with backslashes only on Windows, and tests take
 /// it apart to find the SDK.
@@ -130,6 +144,7 @@ class Sdk {
     if (!file.existsSync()) {
       throw UsageException('No .dart_tool/package_config.json here or above, run pub get in the project first.');
     }
+    checkPackageConfigCurrent(file.path, ['pubspec.yaml', 'pubspec_overrides.yaml', lockfilePath]);
     final config = jsonDecode(file.readAsStringSync()) as Map;
     final packages = (config['packages'] as List).cast<Map>();
     // Pub of Flutter 3.19 and older records no flutterRoot, the flutter

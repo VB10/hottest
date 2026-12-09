@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Stops with "Run pub get" when `pubspec.yaml`, `pubspec_overrides.yaml` or `pubspec.lock` changed after the package config was written ([#11](https://github.com/passsy/hottest/issues/11)).
+  A dependency added since was missing from the compile, which failed far from the cause.
 - Says what it does until the first test runs: building, compiling, bundling assets, starting workers, analyzing the test files.
   A terminal shows it on one line that updates in place. A log gets a line for each step that takes longer than 2 seconds.
 
